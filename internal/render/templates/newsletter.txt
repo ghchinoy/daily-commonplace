@@ -1,0 +1,30 @@
+{{.Title}} — Issue #{{.IssueNumber}} ({{.FormattedDate}})
+{{.Tagline}}
+========================================================================
+
+{{if .OpeningTitle}}{{.OpeningTitle}}
+------------------------------------------------------------------------
+{{end}}{{range .OpeningNote}}{{.}}
+
+{{end}}========================================================================
+{{range .Sections}}
+[{{.Eyebrow}}]
+{{.Headline}}
+{{if .Kicker}}{{.Kicker}}
+{{end}}
+{{range .BodyParagraphs}}{{.}}
+
+{{end}}{{if .Takeaway}}> {{.Takeaway}}
+
+{{end}}Go deeper: {{.GoDeeperLabel}}
+{{.GoDeeperURL}}{{if and .IsVideo .VideoURL}}
+Video: {{.VideoURL}}{{end}}
+
+------------------------------------------------------------------------
+{{end}}
+{{if .ClosingNote}}UNTIL TOMORROW
+{{.ClosingNote}}
+
+{{end}}--
+{{.Title}} | Issue #{{.IssueNumber}} | {{.IssueDate}}
+Curated from the Art Institute of Chicago, NASA APOD, and Wikimedia.

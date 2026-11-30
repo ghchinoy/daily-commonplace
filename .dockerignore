@@ -1,0 +1,15 @@
+.git/
+.gitignore
+.env
+.env.*
+!.env.example
+*.local
+bin/
+out/
+docs/
+.serena/
+.beads/
+.dolt/
+README.md
+Makefile
+CHANGELOG.md

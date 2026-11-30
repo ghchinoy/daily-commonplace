@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <title>{{.Subject}} — {{.Title}}</title>
+  <style>
+    @media only screen and (max-width: 640px) {
+      .container { width: 100% !important; }
+      .content-pad { padding-left: 22px !important; padding-right: 22px !important; }
+      .masthead-title { font-size: 28px !important; }
+      .section-headline { font-size: 22px !important; }
+    }
+  </style>
+</head>
+<body style="margin:0; padding:0; background-color:#FAF8F5; color:#2B2927; -webkit-font-smoothing:antialiased;">
+  <!-- Hidden Inbox Preheader -->
+  <div style="display:none; max-height:0; overflow:hidden; mso-hide:all; font-size:1px; line-height:1px; color:#FAF8F5;">
+    {{.PreviewText}}&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;
+  </div>
+
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#FAF8F5;">
+    <tr>
+      <td align="center" style="padding:32px 12px 48px 12px;">
+
+        <!-- Main 620px Editorial Column -->
+        <table role="presentation" class="container" width="620" cellspacing="0" cellpadding="0" border="0" style="width:620px; max-width:620px; background-color:#FFFFFF; border:1px solid #EAE5DC; border-radius:4px;">
+
+          <!-- Top Accent Bar -->
+          <tr>
+            <td style="height:4px; background-color:#B4532A; font-size:0; line-height:0; border-radius:4px 4px 0 0;">&nbsp;</td>
+          </tr>
+
+          <!-- Masthead -->
+          <tr>
+            <td class="content-pad" style="padding:36px 44px 24px 44px; text-align:center; border-bottom:1px solid #EFEAE2;">
+              <div style="font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:11px; letter-spacing:2px; text-transform:uppercase; color:#8A8177; margin-bottom:10px;">
+                ISSUE No. {{.IssueNumber}} &nbsp;&middot;&nbsp; {{.FormattedDate}} &nbsp;&middot;&nbsp; {{.ReadTimeMin}} MIN READ
+              </div>
+              <h1 class="masthead-title" style="margin:0; font-family:Georgia, 'Times New Roman', serif; font-size:34px; font-weight:700; letter-spacing:-0.4px; color:#1A1918; line-height:1.15;">
+                {{.Title}}
+              </h1>
+              {{if .Tagline}}
+              <p style="margin:10px 0 0 0; font-family:Georgia, 'Times New Roman', serif; font-style:italic; font-size:15px; color:#6D665E; line-height:1.5;">
+                {{.Tagline}}
+              </p>
+              {{end}}
+            </td>
+          </tr>
+
+          <!-- Opening Note -->
+          <tr>
+            <td class="content-pad" style="padding:32px 44px 20px 44px;">
+              {{if .OpeningTitle}}
+              <h2 style="margin:0 0 16px 0; font-family:Georgia, 'Times New Roman', serif; font-size:22px; font-weight:700; color:#1A1918; line-height:1.3;">
+                {{.OpeningTitle}}
+              </h2>
+              {{end}}
+              {{range .OpeningNote}}
+              <p style="margin:0 0 16px 0; font-family:Georgia, 'Times New Roman', serif; font-size:17px; line-height:1.72; color:#2B2927;">
+                {{.}}
+              </p>
+              {{end}}
+              <div style="text-align:center; padding:8px 0 4px 0; font-family:Georgia, serif; font-size:18px; letter-spacing:8px; color:#C4B9AA;">
+                &middot;&middot;&middot;
+              </div>
+            </td>
+          </tr>
+
+          <!-- Three Curated Sections -->
+          {{range $idx, $sec := .Sections}}
+          <tr>
+            <td class="content-pad" style="padding:24px 44px 28px 44px; {{if gt $idx 0}}border-top:1px solid #EFEAE2;{{end}}">
+              <!-- Eyebrow -->
+              <div style="font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:11px; font-weight:700; letter-spacing:1.6px; text-transform:uppercase; color:#B4532A; margin-bottom:8px;">
+                {{$sec.Eyebrow}}
+              </div>
+
+              <!-- Section Headline -->
+              <h2 class="section-headline" style="margin:0 0 8px 0; font-family:Georgia, 'Times New Roman', serif; font-size:26px; font-weight:700; line-height:1.25; color:#1A1918;">
+                <a href="{{$sec.GoDeeperURL}}" style="color:#1A1918; text-decoration:none;">{{$sec.Headline}}</a>
+              </h2>
+
+              <!-- Kicker / Metadata -->
+              {{if $sec.Kicker}}
+              <p style="margin:0 0 20px 0; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:13px; color:#7A7269; line-height:1.5;">
+                {{$sec.Kicker}}
+              </p>
+              {{end}}
+
+              <!-- Featured Image -->
+              {{if $sec.ImageURL}}
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 22px 0;">
+                <tr>
+                  <td>
+                    <a href="{{if $sec.IsVideo}}{{$sec.VideoURL}}{{else}}{{$sec.GoDeeperURL}}{{end}}" style="display:block; text-decoration:none;">
+                      <img src="{{$sec.ImageURL}}" alt="{{$sec.ImageAlt}}" width="532" referrerpolicy="no-referrer" style="display:block; width:100%; max-width:532px; height:auto; border-radius:3px; border:1px solid #EFEAE2;">
+                    </a>
+                  </td>
+                </tr>
+                {{if $sec.ImageCaption}}
+                <tr>
+                  <td style="padding-top:8px; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:12px; font-style:italic; color:#8A8177; line-height:1.45;">
+                    {{$sec.ImageCaption}}
+                  </td>
+                </tr>
+                {{end}}
+              </table>
+              {{end}}
+
+              {{if and $sec.IsVideo $sec.VideoURL}}
+              <p style="margin:0 0 18px 0; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:14px;">
+                <a href="{{$sec.VideoURL}}" style="color:#B4532A; font-weight:600; text-decoration:underline;">Watch today's featured video &rarr;</a>
+              </p>
+              {{end}}
+
+              <!-- Essay Paragraphs -->
+              {{range $sec.BodyParagraphs}}
+              <p style="margin:0 0 16px 0; font-family:Georgia, 'Times New Roman', serif; font-size:17px; line-height:1.72; color:#2B2927;">
+                {{.}}
+              </p>
+              {{end}}
+
+              <!-- Takeaway Pull-Quote -->
+              {{if $sec.Takeaway}}
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:20px 0 20px 0; background-color:#FAF6F0; border-left:3px solid #B4532A;">
+                <tr>
+                  <td style="padding:14px 18px; font-family:Georgia, 'Times New Roman', serif; font-size:15px; font-style:italic; line-height:1.6; color:#3D3833;">
+                    {{$sec.Takeaway}}
+                  </td>
+                </tr>
+              </table>
+              {{end}}
+
+              <!-- Go Deeper Link -->
+              <p style="margin:12px 0 0 0; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:14px;">
+                <a href="{{$sec.GoDeeperURL}}" style="color:#B4532A; font-weight:600; text-decoration:none; border-bottom:1px solid #DFC4B5; padding-bottom:2px;">
+                  {{$sec.GoDeeperLabel}} &rarr;
+                </a>
+              </p>
+            </td>
+          </tr>
+          {{end}}
+
+          <!-- Closing Note -->
+          {{if .ClosingNote}}
+          <tr>
+            <td class="content-pad" style="padding:28px 44px 32px 44px; border-top:1px solid #EFEAE2; background-color:#FCFBF9;">
+              <div style="font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:11px; font-weight:700; letter-spacing:1.6px; text-transform:uppercase; color:#8A8177; margin-bottom:10px;">
+                UNTIL TOMORROW
+              </div>
+              <p style="margin:0; font-family:Georgia, 'Times New Roman', serif; font-size:16px; font-style:italic; line-height:1.68; color:#4A453F;">
+                {{.ClosingNote}}
+              </p>
+            </td>
+          </tr>
+          {{end}}
+
+          <!-- Footer Colophon -->
+          <tr>
+            <td class="content-pad" style="padding:22px 44px 28px 44px; border-top:1px solid #EFEAE2; text-align:center; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:12px; color:#9A9187; line-height:1.6; border-radius:0 0 4px 4px;">
+              <div>
+                <strong>{{.Title}}</strong> &middot; Issue #{{.IssueNumber}} &middot; {{.IssueDate}}
+              </div>
+              <div style="margin-top:4px;">
+                Curated from the Art Institute of Chicago, NASA APOD, and Wikimedia Commons/Wikipedia.
+              </div>
+            </td>
+          </tr>
+
+        </table>
+
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

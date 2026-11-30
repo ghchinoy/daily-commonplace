@@ -1,0 +1,12 @@
+.git/
+.gitignore
+.env
+*.local
+bin/
+out/
+docs/
+.serena/
+.beads/
+.dolt/
+README.md
+Makefile

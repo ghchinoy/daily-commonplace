@@ -1,0 +1,10 @@
+bin/
+out/
+.env
+.env.*
+!.env.example
+*.local
+.DS_Store
+.serena/
+.beads/
+.dolt/
