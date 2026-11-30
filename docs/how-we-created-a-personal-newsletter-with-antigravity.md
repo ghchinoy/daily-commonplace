@@ -4,7 +4,7 @@
 
 ---
 
-Most of us subscribe to more newsletters than we can ever read. What if, instead of sifting through a crowded inbox, you built **one** personal daily edition—curated exclusively around your own learning goals, written in the voice of your favorite essayists, and delivered to your inbox every morning before coffee?
+Most of us subscribe to more newsletters than we can ever read. Inspired by [Paige Bailey's personal daily newsletter](https://x.com/DynamicWebPaige/status/2123139847133208866), what if instead of sifting through a crowded inbox, you built **one** personal daily edition—curated exclusively around your own learning goals, written in the voice of your favorite essayists, and delivered to your inbox every morning before coffee?
 
 In this post, we'll walk through how we designed, built, debugged, and deployed **The Daily Commonplace** using **Antigravity**—turning a rough idea into a production-ready Go server and Cloud Run Job in a single working session.
 

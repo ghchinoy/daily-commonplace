@@ -4,7 +4,7 @@
 
 A personal, Substack-styled daily newsletter written in pure Go (zero external dependencies) that runs both as a **local HTTP preview server** and as a **Google Cloud Run Job**.
 
-> Built as a sample application for **GDG Northern Colorado's DevFest 2026: Build AI @ Aims** — read the companion write-up and slide deck links at [DevFest 2026 at Aims: Launching Portfolios with AI, Live Q&A, and a bonus Personal Newsletter](https://ghc.wtf/writing/devfest-2026-build-ai-at-aims/).
+> Built as a sample application for **GDG Northern Colorado's DevFest 2026: Build AI @ Aims** — read the companion write-up and slide deck links at [DevFest 2026 at Aims: Launching Portfolios with AI, Live Q&A, and a bonus Personal Newsletter](https://ghc.wtf/writing/devfest-2026-build-ai-at-aims/). Inspired by [Paige Bailey's personal daily newsletter](https://x.com/DynamicWebPaige/status/2123139847133208866).
 
 Every issue curates three public-knowledge pillars into a warm, 3–5 minute essayistic morning read:
 
