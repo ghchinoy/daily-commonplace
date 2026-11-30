@@ -29,6 +29,10 @@ In just eight quick questions, we nailed down every branch of the system:
 
 Because every trade-off was resolved up front, there was zero wasted rework when the code was generated.
 
+Here is the exact opening prompt that kicked off the `/grill-me` session:
+
+> `/grill-me` I'd like to create a personal newsletter that sends me daily updates about interesting items and topics, it should be styled and written well, like a popular Substack newsletter. I want 3 personal options using interesting public sources, that further my learning goals - such as the Art Institute of Chicago for cultural info. It can start out as a Go server to query, but we should also be able to be a cloud run job, if we want to deploy it, and then send it to my email.
+
 ---
 
 ## 2. Architecture: Pure Go, Zero External Dependencies
