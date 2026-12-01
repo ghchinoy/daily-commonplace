@@ -113,6 +113,69 @@ func TestArticSource_PaginationStaysWithin1000ResultCap(t *testing.T) {
 	}
 }
 
+func TestArticSource_FallsBackToClevelandMuseumOn403(t *testing.T) {
+	var sawAICUserAgent bool
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.Contains(r.URL.Host, "api.artic.edu") {
+				sawAICUserAgent = r.Header.Get("AIC-User-Agent") == "TestAgent/1.0"
+				return &http.Response{
+					StatusCode: http.StatusForbidden,
+					Header: http.Header{
+						"Server":       []string{"cloudflare"},
+						"CF-Ray":       []string{"test-ray-123"},
+						"Content-Type": []string{"text/html"},
+					},
+					Body: io.NopCloser(strings.NewReader("<html>Attention Required! | Cloudflare</html>")),
+				}, nil
+			}
+			if strings.Contains(r.URL.Host, "openaccess-api.clevelandart.org") {
+				return jsonResponse(http.StatusOK, `{
+					"data": [
+						{
+							"id": 128391,
+							"title": "Portrait of a Family Playing Music",
+							"creation_date": "1663",
+							"technique": "oil on canvas",
+							"culture": ["Netherlands"],
+							"department": "European Painting and Sculpture",
+							"wall_description": "A warm Dutch interior scene.",
+							"url": "https://clevelandart.org/art/1951.355",
+							"creators": [{"description": "Pieter de Hooch (Dutch, 1629–1684)"}],
+							"images": {"web": {"url": "https://openaccess-cdn.clevelandart.org/1951.355/1951.355_web.jpg"}}
+						}
+					]
+				}`), nil
+			}
+			t.Fatalf("unexpected request host: %s", r.URL.Host)
+			return nil, nil
+		}),
+	}
+
+	src := NewArticSource(client, "TestAgent/1.0")
+	date := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	item, err := src.Fetch(t.Context(), date)
+	if err != nil {
+		t.Fatalf("ArticSource.Fetch(%v) error = %v", date, err)
+	}
+	if !sawAICUserAgent {
+		t.Errorf("ArticSource did not send AIC-User-Agent header")
+	}
+	if item.SourceName != "Cleveland Museum of Art" {
+		t.Errorf("item.SourceName = %q, want %q", item.SourceName, "Cleveland Museum of Art")
+	}
+	if item.Title != "Portrait of a Family Playing Music" {
+		t.Errorf("item.Title = %q, want %q", item.Title, "Portrait of a Family Playing Music")
+	}
+	wantImg := "https://openaccess-cdn.clevelandart.org/1951.355/1951.355_web.jpg"
+	if item.ImageURL != wantImg {
+		t.Errorf("item.ImageURL = %q, want %q", item.ImageURL, wantImg)
+	}
+	if item.SourceURL != "https://clevelandart.org/art/1951.355" {
+		t.Errorf("item.SourceURL = %q, want %q", item.SourceURL, "https://clevelandart.org/art/1951.355")
+	}
+}
+
 func TestNASASource_FetchVideoAndFallback(t *testing.T) {
 	calls := 0
 	client := &http.Client{

@@ -8,7 +8,7 @@ A personal, Substack-styled daily newsletter written in pure Go (zero external d
 
 Every issue curates three public-knowledge pillars into a warm, 3–5 minute essayistic morning read:
 
-1. **Art & Culture** — [Art Institute of Chicago Public API](https://api.artic.edu/docs/) (date-seeded public-domain artworks with IIIF high-res imagery)
+1. **Art & Culture** — [Art Institute of Chicago Public API](https://api.artic.edu/docs/) (date-seeded public-domain artworks with IIIF high-res imagery), with automatic fallback to the [Cleveland Museum of Art Open Access API](https://openaccess-api.clevelandart.org/) (CC0 public domain) when AIC is unavailable or blocks cloud egress IPs
 2. **Space & Science** — [NASA Astronomy Picture of the Day (APOD)](https://science.nasa.gov/apod/) (with automatic fallback to NASA's official `apod-basic` RSS feed and page scraper)
 3. **History & Curiosities** — [Wikimedia REST API](https://api.wikimedia.org/) (Wikipedia Featured Article + *On This Day* highlights)
 
@@ -79,5 +79,6 @@ Deployment uses a dedicated least-privilege service account (`daily-commonplace-
 ## Further Reading
 
 - [How We Created a Personal Newsletter with Antigravity](docs/how-we-created-a-personal-newsletter-with-antigravity.md)
+- [Debugging Journal](docs/debugging-journal.md) — chronological log of live API quirks and production fixes
 - [CHANGELOG.md](CHANGELOG.md)
 - [DevFest 2026 at Aims blog post](https://ghc.wtf/writing/devfest-2026-build-ai-at-aims/)

@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Cleveland Museum of Art fallback & Art diagnostics:** Added automatic fallback to the Cleveland Museum of Art Open Access API (`openaccess-api.clevelandart.org`, CC0 public domain) when `api.artic.edu` fails or returns `HTTP 403` from cloud egress IPs, sent `AIC-User-Agent`, logged response `Server`/`CF-Ray`/body diagnostics on non-200 responses, and mapped `slog` `level` to Cloud Logging `severity`.
+- **Debugging Journal:** Added `docs/debugging-journal.md` to track real-world API quirks and production fixes over time.
 - **Secret Manager sync & least-privilege Cloud Run Job deployment:** Added `deploy/sync-secrets.sh` (`make sync-secrets`) to idempotently create or reuse Google Secret Manager secrets from local `.env` using in-memory SHA-256 comparison without printing values, plus `make run-job` for on-demand job verification.
 - **Vertex AI ADC & Gmail SMTP Cloud Run support:** Updated `deploy/deploy-cloud-run-job.sh` and `Makefile` to run under a dedicated `daily-commonplace-job` service account with per-secret `roles/secretmanager.secretAccessor`, `roles/aiplatform.user` (eliminating static `GEMINI_API_KEY` secrets on Cloud Run), scoped `roles/run.invoker`, `GEMINI_MODEL` read from `.env` (defaulting to `gemini-4-hydrogen` on Vertex AI `global` endpoint), and Gmail SMTP or Resend mailer selection.
 
