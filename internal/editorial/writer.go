@@ -13,6 +13,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ghchinoy/devfest2026/newsletter/internal/config"
@@ -20,8 +21,10 @@ import (
 )
 
 const (
-	defaultGeminiBaseURL = "https://generativelanguage.googleapis.com/v1beta"
-	metadataTokenURL     = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+	defaultGeminiBaseURL       = "https://generativelanguage.googleapis.com/v1beta"
+	metadataTokenURL           = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+	metadataTokenTimeout       = 3 * time.Second
+	metadataTokenRefreshBuffer = 60 * time.Second
 )
 
 // Writer transforms raw SourceItems into a polished, Substack-style Edition.
@@ -36,6 +39,12 @@ type EditorialWriter struct {
 	Client        *http.Client
 	GeminiBaseURL string
 	Logger        *slog.Logger
+
+	tokenMu         sync.Mutex
+	cachedToken     string
+	tokenExpiry     time.Time
+	now             func() time.Time
+	metadataTimeout time.Duration
 }
 
 // NewWriter creates an EditorialWriter from the application config.
@@ -47,10 +56,12 @@ func NewWriter(cfg config.Config, client *http.Client, logger *slog.Logger) *Edi
 		logger = slog.Default()
 	}
 	return &EditorialWriter{
-		Config:        cfg,
-		Client:        client,
-		GeminiBaseURL: defaultGeminiBaseURL,
-		Logger:        logger,
+		Config:          cfg,
+		Client:          client,
+		GeminiBaseURL:   defaultGeminiBaseURL,
+		Logger:          logger,
+		now:             time.Now,
+		metadataTimeout: metadataTokenTimeout,
 	}
 }
 
@@ -191,8 +202,50 @@ func (w *EditorialWriter) resolveGeminiEndpoint(ctx context.Context) (endpoint, 
 	return endpoint, "Bearer " + token, "vertex-ai:" + w.Config.GeminiModel, nil
 }
 
+func (w *EditorialWriter) currentTime() time.Time {
+	if w.now != nil {
+		return w.now()
+	}
+	return time.Now()
+}
+
+func (w *EditorialWriter) cachedMetadataToken(now time.Time) (string, bool) {
+	w.tokenMu.Lock()
+	defer w.tokenMu.Unlock()
+	if w.cachedToken != "" && now.Before(w.tokenExpiry) {
+		return w.cachedToken, true
+	}
+	return "", false
+}
+
+func (w *EditorialWriter) cacheMetadataToken(token string, expiresIn int, now time.Time) {
+	ttl := time.Duration(expiresIn)*time.Second - metadataTokenRefreshBuffer
+	if ttl <= 0 {
+		return
+	}
+	w.tokenMu.Lock()
+	w.cachedToken = token
+	w.tokenExpiry = now.Add(ttl)
+	w.tokenMu.Unlock()
+}
+
+func (w *EditorialWriter) metadataTokenTimeoutDuration() time.Duration {
+	if w.metadataTimeout > 0 {
+		return w.metadataTimeout
+	}
+	return metadataTokenTimeout
+}
+
 func (w *EditorialWriter) fetchGCPMetadataToken(ctx context.Context) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metadataTokenURL, nil)
+	now := w.currentTime()
+	if token, ok := w.cachedMetadataToken(now); ok {
+		return token, nil
+	}
+
+	metaCtx, cancel := context.WithTimeout(ctx, w.metadataTokenTimeoutDuration())
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(metaCtx, http.MethodGet, metadataTokenURL, nil)
 	if err != nil {
 		return "", err
 	}
@@ -209,6 +262,7 @@ func (w *EditorialWriter) fetchGCPMetadataToken(ctx context.Context) (string, er
 	}
 	var payload struct {
 		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return "", err
@@ -216,6 +270,7 @@ func (w *EditorialWriter) fetchGCPMetadataToken(ctx context.Context) (string, er
 	if payload.AccessToken == "" {
 		return "", fmt.Errorf("empty access token from metadata server")
 	}
+	w.cacheMetadataToken(payload.AccessToken, payload.ExpiresIn, now)
 	return payload.AccessToken, nil
 }
 

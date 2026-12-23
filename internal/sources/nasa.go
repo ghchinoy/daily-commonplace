@@ -99,7 +99,7 @@ func (n *NASASource) Fetch(ctx context.Context, date time.Time) (model.SourceIte
 	isVideo, imageURL, videoURL := resolveAPODMedia(apod)
 	title := strings.TrimSpace(apod.Title)
 	creator := strings.TrimSpace(strings.ReplaceAll(apod.Copyright, "\n", " "))
-	imageAlt := title
+	rawAlt := ""
 
 	// NASA's legacy api.nasa.gov/planetary/apod endpoint occasionally returns a
 	// generic "NASA Science" title and a default NASA logo asset instead of the
@@ -120,9 +120,7 @@ func (n *NASASource) Fetch(ctx context.Context, date time.Time) (model.SourceIte
 				sourceURL = entry.Link
 			}
 			if entry.Alt != "" {
-				imageAlt = entry.Alt
-			} else if isGenericAPODTitle(imageAlt) && title != "" {
-				imageAlt = title
+				rawAlt = entry.Alt
 			}
 		}
 	}
@@ -137,6 +135,7 @@ func (n *NASASource) Fetch(ctx context.Context, date time.Time) (model.SourceIte
 	if creator != "" {
 		caption = fmt.Sprintf("%s — Credit: %s (NASA APOD)", title, creator)
 	}
+	imageAlt := normalizeNASAAlt(rawAlt, title, caption, isVideo)
 
 	meta := map[string]string{
 		"media_type": apod.MediaType,
@@ -267,14 +266,11 @@ func (n *NASASource) fetchFromAPODFeed(ctx context.Context, targetDate string) (
 	if sourceURL == "" {
 		sourceURL = "https://science.nasa.gov/apod/"
 	}
-	imageAlt := entry.Alt
-	if imageAlt == "" {
-		imageAlt = entry.Title
-	}
 	caption := fmt.Sprintf("%s — NASA Astronomy Picture of the Day", entry.Title)
 	if entry.Credit != "" {
 		caption = fmt.Sprintf("%s — Credit: %s (NASA APOD)", entry.Title, entry.Credit)
 	}
+	imageAlt := normalizeNASAAlt(entry.Alt, entry.Title, caption, false)
 	return model.SourceItem{
 		Pillar:       model.PillarSpace,
 		PillarLabel:  "Space & Science",

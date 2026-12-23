@@ -1,9 +1,12 @@
 package editorial
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -113,5 +116,318 @@ func TestEditorialWriter_GeminiMock(t *testing.T) {
 	wantURL := "https://www.artic.edu/artworks/111628"
 	if ed.Sections[0].GoDeeperURL != wantURL {
 		t.Errorf("Compose(%v, %d items).Sections[0].GoDeeperURL = %q, want %q", date, len(items), ed.Sections[0].GoDeeperURL, wantURL)
+	}
+}
+
+func mockGeminiOKResponse() *http.Response {
+	body := `{
+		"candidates": [{
+			"content": {
+				"parts": [{
+					"text": "{\"subject\":\"Light in Dark Rooms\",\"preview_text\":\"A diner, a nebula, and an ancient library.\",\"opening_title\":\"Keeping the Lamp Lit\",\"opening_note\":[\"Three small sanctuaries of light against the dark.\"],\"sections\":[{\"pillar\":\"art\",\"eyebrow\":\"I. ART & CULTURE\",\"headline\":\"Hopper's Quiet Aquarium of Light\",\"kicker\":\"Edward Hopper · 1942\",\"body_paragraphs\":[\"Hopper paints solitude without loneliness.\"],\"takeaway\":\"Notice there is no visible door into the diner.\",\"go_deeper_label\":\"View at the Art Institute\"}],\"closing_note\":\"Carry a little light into your afternoon.\"}"
+				}]
+			}
+		}]
+	}`
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func vertexTestConfig() config.Config {
+	cfg := config.Load()
+	cfg.GeminiAPIKey = ""
+	cfg.GoogleCloudProject = "test-project"
+	cfg.GoogleCloudLocation = "global"
+	cfg.GeminiModel = "gemini-2.5-flash"
+	return cfg
+}
+
+func TestEditorialWriter_VertexTokenCacheReuse(t *testing.T) {
+	var metadataCalls atomic.Int32
+	var vertexCalls atomic.Int32
+
+	client := &http.Client{
+		Timeout: 60 * time.Second,
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() == metadataTokenURL {
+				if got := r.Header.Get("Metadata-Flavor"); got != "Google" {
+					t.Errorf("Metadata-Flavor header = %q, want %q", got, "Google")
+				}
+				metadataCalls.Add(1)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"access_token":"tok-1","expires_in":3599}`)),
+				}, nil
+			}
+			if got := r.Header.Get("Authorization"); got != "Bearer tok-1" {
+				t.Errorf("Authorization header = %q, want %q", got, "Bearer tok-1")
+			}
+			vertexCalls.Add(1)
+			return mockGeminiOKResponse(), nil
+		}),
+	}
+
+	now := time.Date(2026, 11, 20, 7, 0, 0, 0, time.UTC)
+	w := NewWriter(vertexTestConfig(), client, nil)
+	w.now = func() time.Time { return now }
+
+	date := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	items := sampleItems()
+
+	for i := range 5 {
+		ed, err := w.Compose(t.Context(), date, items)
+		if err != nil {
+			t.Fatalf("Compose call %d error = %v", i+1, err)
+		}
+		if ed.GeneratedBy != "vertex-ai:gemini-2.5-flash" {
+			t.Errorf("Compose call %d GeneratedBy = %q, want %q", i+1, ed.GeneratedBy, "vertex-ai:gemini-2.5-flash")
+		}
+	}
+
+	if got := metadataCalls.Load(); got != 1 {
+		t.Errorf("metadata token calls = %d, want 1", got)
+	}
+	if got := vertexCalls.Load(); got != 5 {
+		t.Errorf("vertex calls = %d, want 5", got)
+	}
+}
+
+func TestEditorialWriter_VertexTokenExpiryRefresh(t *testing.T) {
+	var metadataCalls atomic.Int32
+	var lastAuth atomic.Value
+
+	client := &http.Client{
+		Timeout: 60 * time.Second,
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() == metadataTokenURL {
+				n := metadataCalls.Add(1)
+				body := fmt.Sprintf(`{"access_token":"tok-%d","expires_in":3599}`, n)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			}
+			lastAuth.Store(r.Header.Get("Authorization"))
+			return mockGeminiOKResponse(), nil
+		}),
+	}
+
+	current := time.Date(2026, 11, 20, 7, 0, 0, 0, time.UTC)
+	w := NewWriter(vertexTestConfig(), client, nil)
+	w.now = func() time.Time { return current }
+
+	date := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	items := sampleItems()
+
+	// Initial fetch caches tok-1 until t0 + (3599 - 60)s = t0 + 3539s.
+	if _, err := w.Compose(t.Context(), date, items); err != nil {
+		t.Fatalf("initial Compose error = %v", err)
+	}
+	if got := lastAuth.Load().(string); got != "Bearer tok-1" {
+		t.Fatalf("initial Authorization = %q, want %q", got, "Bearer tok-1")
+	}
+
+	// 1 second before refresh window: still valid, reuses tok-1.
+	current = current.Add(3538 * time.Second)
+	if _, err := w.Compose(t.Context(), date, items); err != nil {
+		t.Fatalf("pre-expiry Compose error = %v", err)
+	}
+	if got := metadataCalls.Load(); got != 1 {
+		t.Fatalf("metadata calls before refresh window = %d, want 1", got)
+	}
+	if got := lastAuth.Load().(string); got != "Bearer tok-1" {
+		t.Fatalf("pre-expiry Authorization = %q, want %q", got, "Bearer tok-1")
+	}
+
+	// At the 60-second refresh buffer: must refresh to tok-2.
+	current = current.Add(1 * time.Second)
+	if _, err := w.Compose(t.Context(), date, items); err != nil {
+		t.Fatalf("post-expiry Compose error = %v", err)
+	}
+	if got := metadataCalls.Load(); got != 2 {
+		t.Fatalf("metadata calls at refresh window = %d, want 2", got)
+	}
+	if got := lastAuth.Load().(string); got != "Bearer tok-2" {
+		t.Fatalf("refreshed Authorization = %q, want %q", got, "Bearer tok-2")
+	}
+}
+
+func TestEditorialWriter_VertexTokenShortExpiryNotCached(t *testing.T) {
+	for _, expiresIn := range []int{0, -10, 60} {
+		t.Run(fmt.Sprintf("expires_in_%d", expiresIn), func(t *testing.T) {
+			var metadataCalls atomic.Int32
+			client := &http.Client{
+				Timeout: 60 * time.Second,
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if r.URL.String() == metadataTokenURL {
+						n := metadataCalls.Add(1)
+						body := fmt.Sprintf(`{"access_token":"short-tok-%d","expires_in":%d}`, n, expiresIn)
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": []string{"application/json"}},
+							Body:       io.NopCloser(strings.NewReader(body)),
+						}, nil
+					}
+					return mockGeminiOKResponse(), nil
+				}),
+			}
+
+			now := time.Date(2026, 11, 20, 7, 0, 0, 0, time.UTC)
+			w := NewWriter(vertexTestConfig(), client, nil)
+			w.now = func() time.Time { return now }
+
+			date := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+			items := sampleItems()
+
+			for i := range 2 {
+				ed, err := w.Compose(t.Context(), date, items)
+				if err != nil {
+					t.Fatalf("Compose call %d error = %v", i+1, err)
+				}
+				if ed.GeneratedBy != "vertex-ai:gemini-2.5-flash" {
+					t.Errorf("Compose call %d GeneratedBy = %q, want %q", i+1, ed.GeneratedBy, "vertex-ai:gemini-2.5-flash")
+				}
+			}
+			if got := metadataCalls.Load(); got != 2 {
+				t.Errorf("metadata calls for expires_in=%d: got %d, want 2", expiresIn, got)
+			}
+		})
+	}
+}
+
+func TestEditorialWriter_VertexTokenConcurrentAccess(t *testing.T) {
+	var metadataCalls atomic.Int32
+	client := &http.Client{
+		Timeout: 60 * time.Second,
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() == metadataTokenURL {
+				metadataCalls.Add(1)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"access_token":"concurrent-tok","expires_in":3599}`)),
+				}, nil
+			}
+			if got := r.Header.Get("Authorization"); got != "Bearer concurrent-tok" {
+				return nil, fmt.Errorf("unexpected Authorization header %q", got)
+			}
+			return mockGeminiOKResponse(), nil
+		}),
+	}
+
+	w := NewWriter(vertexTestConfig(), client, nil)
+	date := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	items := sampleItems()
+
+	const workers = 10
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ed, err := w.Compose(t.Context(), date, items)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if ed.GeneratedBy != "vertex-ai:gemini-2.5-flash" {
+				errs <- fmt.Errorf("GeneratedBy = %q, want %q", ed.GeneratedBy, "vertex-ai:gemini-2.5-flash")
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	// Subsequent concurrent wave must reuse the cached token with zero extra metadata calls.
+	beforeWarm := metadataCalls.Load()
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := w.Compose(t.Context(), date, items); err != nil {
+				t.Errorf("warm concurrent Compose error = %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if afterWarm := metadataCalls.Load(); afterWarm != beforeWarm {
+		t.Errorf("metadata calls during warm concurrent wave increased from %d to %d", beforeWarm, afterWarm)
+	}
+}
+
+func TestEditorialWriter_VertexTokenTimeoutFallback(t *testing.T) {
+	var shouldStall atomic.Bool
+	shouldStall.Store(true)
+	var observedRemaining time.Duration
+
+	client := &http.Client{
+		Timeout: 60 * time.Second,
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() == metadataTokenURL {
+				if shouldStall.Load() {
+					deadline, ok := r.Context().Deadline()
+					if !ok {
+						t.Errorf("metadata request missing context deadline")
+					} else {
+						observedRemaining = time.Until(deadline)
+					}
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"access_token":"recovered-tok","expires_in":3599}`)),
+				}, nil
+			}
+			if got := r.Header.Get("Authorization"); got != "Bearer recovered-tok" {
+				return nil, fmt.Errorf("unexpected Authorization header %q", got)
+			}
+			return mockGeminiOKResponse(), nil
+		}),
+	}
+
+	w := NewWriter(vertexTestConfig(), client, nil)
+	if got := w.metadataTokenTimeoutDuration(); got != metadataTokenTimeout {
+		t.Fatalf("default metadataTokenTimeoutDuration() = %v, want %v", got, metadataTokenTimeout)
+	}
+	const testTimeout = 30 * time.Millisecond
+	w.metadataTimeout = testTimeout
+	date := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	items := sampleItems()
+
+	start := time.Now()
+	ed, err := w.Compose(t.Context(), date, items)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Compose on metadata timeout error = %v", err)
+	}
+	if ed.GeneratedBy != "template-fallback" {
+		t.Errorf("Compose on metadata timeout GeneratedBy = %q, want %q", ed.GeneratedBy, "template-fallback")
+	}
+	if observedRemaining <= 0 || observedRemaining > testTimeout+25*time.Millisecond {
+		t.Errorf("metadata request context remaining = %v, want within (0, %v]", observedRemaining, testTimeout)
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Errorf("Compose on metadata timeout took %v, want fast fallback (< 500ms)", elapsed)
+	}
+
+	// Cache must remain clean after timeout so a subsequent call recovers via Vertex AI.
+	shouldStall.Store(false)
+	ed, err = w.Compose(t.Context(), date, items)
+	if err != nil {
+		t.Fatalf("Compose after recovery error = %v", err)
+	}
+	if ed.GeneratedBy != "vertex-ai:gemini-2.5-flash" {
+		t.Errorf("Compose after recovery GeneratedBy = %q, want %q", ed.GeneratedBy, "vertex-ai:gemini-2.5-flash")
 	}
 }

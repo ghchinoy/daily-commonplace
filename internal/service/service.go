@@ -4,8 +4,10 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -265,6 +267,10 @@ func (s *NewsletterService) generateEdition(ctx context.Context, key string, dat
 	}, nil
 }
 
+// ErrRecipientNotAllowed is returned when an HTTP caller attempts to override the
+// recipient email to an address not permitted by EMAIL_TO or ALLOWED_SEND_RECIPIENTS.
+var ErrRecipientNotAllowed = errors.New("recipient not allowed")
+
 // SendEdition generates (or loads from cache) the Edition for date and delivers it via Mailer.
 func (s *NewsletterService) SendEdition(ctx context.Context, date time.Time, toOverride string, refresh bool) (model.Edition, mailer.Receipt, error) {
 	entry, err := s.FetchEdition(ctx, date, refresh)
@@ -273,8 +279,8 @@ func (s *NewsletterService) SendEdition(ctx context.Context, date time.Time, toO
 	}
 
 	recipient := s.Config.EmailTo
-	if toOverride != "" {
-		recipient = toOverride
+	if trimmed := strings.TrimSpace(toOverride); trimmed != "" {
+		recipient = trimmed
 	}
 
 	receipt, err := s.Mailer.Send(ctx, mailer.Message{
@@ -298,4 +304,29 @@ func (s *NewsletterService) SendEdition(ctx context.Context, date time.Time, toO
 	)
 
 	return entry.Edition, receipt, nil
+}
+
+// ResolveAllowedRecipient validates an HTTP recipient override against EMAIL_TO
+// and ALLOWED_SEND_RECIPIENTS, returning EMAIL_TO when toOverride is empty.
+func (s *NewsletterService) ResolveAllowedRecipient(toOverride string) (string, error) {
+	override := strings.TrimSpace(toOverride)
+	if override == "" {
+		return s.Config.EmailTo, nil
+	}
+	if s.isRecipientAllowed(override) {
+		return override, nil
+	}
+	return "", fmt.Errorf("%w: %q is not in EMAIL_TO or ALLOWED_SEND_RECIPIENTS", ErrRecipientNotAllowed, override)
+}
+
+func (s *NewsletterService) isRecipientAllowed(candidate string) bool {
+	if s.Config.EmailTo != "" && strings.EqualFold(candidate, s.Config.EmailTo) {
+		return true
+	}
+	for _, allowed := range s.Config.AllowedSendRecipients {
+		if strings.EqualFold(candidate, strings.TrimSpace(allowed)) {
+			return true
+		}
+	}
+	return false
 }

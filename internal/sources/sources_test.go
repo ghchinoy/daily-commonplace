@@ -493,3 +493,135 @@ func (s stubSource) Pillar() model.Pillar { return s.pillar }
 func (s stubSource) Fetch(_ context.Context, _ time.Time) (model.SourceItem, error) {
 	return model.SourceItem{Pillar: s.pillar, Title: s.title, SourceURL: "https://example.com"}, nil
 }
+
+func TestImageAltNormalization_ArticAndCleveland(t *testing.T) {
+	t.Run("preserves rich visual description", func(t *testing.T) {
+		item := buildArticSourceItem("2026-11-20", "https://www.artic.edu/iiif/2", articArtwork{
+			ID:            27992,
+			Title:         "A Sunday on La Grande Jatte",
+			ArtistDisplay: "Georges Seurat\nFrench, 1859-1891",
+			DateDisplay:   "1884/86",
+			MediumDisplay: "Oil on canvas",
+			ImageID:       "abc",
+			Thumbnail: &struct {
+				AltText string `json:"alt_text"`
+			}{AltText: "Pointillist painting of Parisians relaxing by the Seine"},
+		})
+		want := "Pointillist painting of Parisians relaxing by the Seine"
+		if item.ImageAlt != want {
+			t.Errorf("ImageAlt = %q, want %q", item.ImageAlt, want)
+		}
+	})
+
+	t.Run("enriches generic medium-only alt text with title and creator", func(t *testing.T) {
+		item := buildArticSourceItem("2026-11-20", "https://www.artic.edu/iiif/2", articArtwork{
+			ID:            111628,
+			Title:         "Nighthawks",
+			ArtistDisplay: "Edward Hopper\nAmerican, 1882-1967",
+			DateDisplay:   "1942",
+			MediumDisplay: "Oil on canvas",
+			ImageID:       "abc",
+			Thumbnail: &struct {
+				AltText string `json:"alt_text"`
+			}{AltText: "A work made of oil on canvas."},
+		})
+		want := "Nighthawks by Edward Hopper (Oil on canvas)"
+		if item.ImageAlt != want {
+			t.Errorf("ImageAlt = %q, want %q", item.ImageAlt, want)
+		}
+	})
+
+	t.Run("uses empty alt when source alt duplicates caption verbatim", func(t *testing.T) {
+		art := articArtwork{
+			ID:            1,
+			Title:         "Study in Blue",
+			ArtistDisplay: "Jane Artist",
+			DateDisplay:   "1901",
+			ImageID:       "abc",
+		}
+		caption := buildArticCaption(art, "Jane Artist")
+		art.Thumbnail = &struct {
+			AltText string `json:"alt_text"`
+		}{AltText: caption}
+
+		item := buildArticSourceItem("2026-11-20", "https://www.artic.edu/iiif/2", art)
+		if item.ImageAlt != "" {
+			t.Errorf("ImageAlt = %q, want empty string when duplicating caption", item.ImageAlt)
+		}
+	})
+
+	t.Run("cleveland fallback enriches alt text with creator and technique", func(t *testing.T) {
+		item := buildClevelandSourceItem("2026-12-01", clevelandArtwork{
+			ID:           128391,
+			Title:        "Portrait of a Family Playing Music",
+			CreationDate: "1663",
+			Technique:    "oil on canvas",
+			Creators: []struct {
+				Description string `json:"description"`
+			}{{Description: "Pieter de Hooch (Dutch, 1629–1684)"}},
+			Images: &struct {
+				Web *struct {
+					URL string `json:"url"`
+				} `json:"web"`
+			}{Web: &struct {
+				URL string `json:"url"`
+			}{URL: "https://openaccess-cdn.clevelandart.org/1951.355/1951.355_web.jpg"}},
+		})
+		want := "Portrait of a Family Playing Music by Pieter de Hooch (Dutch, 1629–1684) (oil on canvas)"
+		if item.ImageAlt != want {
+			t.Errorf("ImageAlt = %q, want %q", item.ImageAlt, want)
+		}
+	})
+}
+
+func TestImageAltNormalization_NASAAndWikipedia(t *testing.T) {
+	t.Run("nasa preserves descriptive RSS alt text", func(t *testing.T) {
+		got := normalizeNASAAlt(
+			"Bright blue stars above a nearly full Moon.",
+			"Supermoon Before Star Cluster",
+			"Supermoon Before Star Cluster — Credit: Zubuyer Kaolin (NASA APOD)",
+			false,
+		)
+		want := "Bright blue stars above a nearly full Moon."
+		if got != want {
+			t.Errorf("normalizeNASAAlt() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("nasa video uses descriptive thumbnail alt text", func(t *testing.T) {
+		got := normalizeNASAAlt(
+			"",
+			"Auroras Dancing Over Iceland",
+			"Auroras Dancing Over Iceland — Credit: Jane Astronomer (NASA APOD)",
+			true,
+		)
+		want := "Video thumbnail for Auroras Dancing Over Iceland"
+		if got != want {
+			t.Errorf("normalizeNASAAlt(video) = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("nasa image without distinct alt returns empty when caption covers title", func(t *testing.T) {
+		got := normalizeNASAAlt(
+			"Spiral Galaxy",
+			"Spiral Galaxy",
+			"Spiral Galaxy — NASA Astronomy Picture of the Day",
+			false,
+		)
+		if got != "" {
+			t.Errorf("normalizeNASAAlt(image) = %q, want empty string", got)
+		}
+	})
+
+	t.Run("wikipedia returns empty alt when caption conveys title and description", func(t *testing.T) {
+		got := normalizeWikipediaAlt(
+			"https://upload.wikimedia.org/thumb.jpg",
+			"Antikythera mechanism",
+			"Ancient Greek hand-powered orrery",
+			"Antikythera mechanism: Ancient Greek hand-powered orrery (Wikipedia)",
+		)
+		if got != "" {
+			t.Errorf("normalizeWikipediaAlt() = %q, want empty string", got)
+		}
+	})
+}
