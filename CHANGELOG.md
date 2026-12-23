@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Edition cache stampede coalescing:** Added stdlib-only (`sync`, `context`) in-flight singleflight coalescing per date key in `NewsletterService.FetchEdition` so concurrent cold-cache requests across `/`, `/text`, `/api/newsletter`, and `/send` share a single source fetch, Gemini synthesis, and render pipeline without canceling sibling waiters when one caller disconnects. Added unit tests in `internal/service/service_test.go`.
 - **Art Institute of Chicago pagination cap:** Capped deterministic date-seeded page selection in `ArticSource` to pages `1..40` (`limit=25`, 1,000 results max) so calendar dates no longer exceed the `/artworks/search` 1,000-result ceiling and fail with `HTTP 403`. Added a 365-day regression test verifying `page * limit <= 1000`.
 - **NASA APOD migration & image selection:** Added enrichment and direct fallback to NASA's official `https://science.nasa.gov/feed/apod-basic/` RSS feed when the legacy `api.nasa.gov/planetary/apod` endpoint returns a generic `"NASA Science"` title, a default NASA logo asset, or an `HTTP 500` error.
 - **NASA APOD HTML fallback scraper:** Updated `extractAPODPageImage` to HTML-unescape query parameters (`&amp;`) and prioritize APOD-specific image paths (`/cds/apod/` and `/apod/image/`) ahead of generic `<img>` tags so unrelated NASA Science navigation and mission promo cards are skipped. Added unit tests covering RSS enrichment, `HTTP 500` fallback, and promo-card filtering.
