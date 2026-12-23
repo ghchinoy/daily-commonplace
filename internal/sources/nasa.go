@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -20,6 +23,7 @@ const (
 	defaultNASABaseURL = "https://api.nasa.gov/planetary/apod"
 	defaultAPODFeedURL = "https://science.nasa.gov/feed/apod-basic/"
 	apodWebBaseURL     = "https://apod.nasa.gov/apod/"
+	maxAPODRedirects   = 10
 )
 
 var (
@@ -27,6 +31,12 @@ var (
 	apodImgRe   = regexp.MustCompile(`(?i)<img[^>]+src=["']([^"']+)["']`)
 	apodLinkRe  = regexp.MustCompile(`(?i)<a[^>]+href=["'](image/[^"']+\.(?:jpg|jpeg|png|gif|webp))["']`)
 	ogImageRe   = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']`)
+
+	allowedAPODHosts = map[string]struct{}{
+		"apod.nasa.gov":    {},
+		"science.nasa.gov": {},
+	}
+	cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
 )
 
 // NASASource fetches NASA's Astronomy Picture of the Day (APOD).
@@ -356,10 +366,14 @@ func buildAPODFeedEntry(item apodFeedItem) apodFeedEntry {
 	}
 	explanation := cleanInlineHTML(item.Explanation)
 	explanation = strings.TrimSpace(strings.TrimPrefix(explanation, "Explanation:"))
+	link := strings.TrimSpace(item.Link)
+	if !isAllowedAPODPageURL(link) {
+		link = ""
+	}
 	return apodFeedEntry{
 		Date:        parseAPODPubDate(item.PubDate),
 		Title:       strings.TrimSpace(html.UnescapeString(item.Title)),
-		Link:        strings.TrimSpace(item.Link),
+		Link:        link,
 		ImageURL:    img,
 		Credit:      credit,
 		Alt:         strings.TrimSpace(html.UnescapeString(item.Alt)),
@@ -378,11 +392,15 @@ func isGenericAPODTitle(title string) bool {
 }
 
 func (n *NASASource) extractAPODPageImage(ctx context.Context, pageURL string) string {
+	pageURL = strings.TrimSpace(pageURL)
+	if !isAllowedAPODPageURL(pageURL) {
+		return ""
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
 		return ""
 	}
-	resp, err := n.Client.Do(req)
+	resp, err := n.apodScrapeClient().Do(req)
 	if err != nil {
 		return ""
 	}
@@ -508,4 +526,141 @@ func looksLikeImageURL(raw string) bool {
 		}
 	}
 	return false
+}
+
+func isAllowedAPODPageURL(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	return isAllowedAPODURL(u)
+}
+
+func isAllowedAPODURL(u *url.URL) bool {
+	if u == nil || !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	if u.Opaque != "" || u.User != nil || strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	port := u.Port()
+	if port != "" && port != "443" {
+		return false
+	}
+	_, allowed := allowedAPODHosts[strings.ToLower(u.Hostname())]
+	return allowed
+}
+
+func (n *NASASource) apodScrapeClient() *http.Client {
+	var base http.Client
+	if n.Client != nil {
+		base = *n.Client
+	}
+	prevCheckRedirect := base.CheckRedirect
+	base.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxAPODRedirects {
+			return fmt.Errorf("stopped after %d redirects", maxAPODRedirects)
+		}
+		if !isAllowedAPODURL(req.URL) {
+			return fmt.Errorf("disallowed APOD redirect target: %s", req.URL.Redacted())
+		}
+		if prevCheckRedirect != nil {
+			return prevCheckRedirect(req, via)
+		}
+		return nil
+	}
+	base.Transport = safeAPODTransport(base.Transport)
+	return &base
+}
+
+func safeAPODTransport(rt http.RoundTripper) http.RoundTripper {
+	var tr *http.Transport
+	switch t := rt.(type) {
+	case nil:
+		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+			tr = dt.Clone()
+		} else {
+			tr = &http.Transport{}
+		}
+	case *http.Transport:
+		tr = t.Clone()
+	default:
+		// Preserve custom RoundTripper mocks (e.g. unit tests) without network access.
+		return rt
+	}
+	baseDial := tr.DialContext
+	if baseDial == nil {
+		baseDial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	}
+	tr.DialContext = safeAPODDialContext(baseDial, net.DefaultResolver.LookupIPAddr)
+	return tr
+}
+
+type dialContextFunc func(ctx context.Context, network, address string) (net.Conn, error)
+type lookupIPAddrFunc func(ctx context.Context, host string) ([]net.IPAddr, error)
+
+func safeAPODDialContext(baseDial dialContextFunc, lookupIP lookupIPAddrFunc) dialContextFunc {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, fmt.Errorf("invalid APOD dial address %q: %w", address, err)
+		}
+		ips, err := resolveAllowedAPODIPs(ctx, host, lookupIP)
+		if err != nil {
+			return nil, err
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, dialErr := baseDial(ctx, network, net.JoinHostPort(ip.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
+		}
+		return nil, lastErr
+	}
+}
+
+func resolveAllowedAPODIPs(ctx context.Context, host string, lookupIP lookupIPAddrFunc) ([]net.IPAddr, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		if isDisallowedAPODIP(ip) {
+			return nil, fmt.Errorf("disallowed APOD target IP: %s", ip)
+		}
+		return []net.IPAddr{{IP: ip}}, nil
+	}
+	ips, err := lookupIP(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, errors.New("no IP addresses resolved for APOD host")
+	}
+	for _, ipAddr := range ips {
+		if isDisallowedAPODIP(ipAddr.IP) {
+			return nil, fmt.Errorf("disallowed APOD resolved IP %s for host %s", ipAddr.IP, host)
+		}
+	}
+	return ips, nil
+}
+
+func isDisallowedAPODIP(ip net.IP) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	addr = addr.Unmap()
+	if !addr.IsValid() || !addr.IsGlobalUnicast() {
+		return true
+	}
+	return addr.IsLoopback() ||
+		addr.IsPrivate() ||
+		addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() ||
+		addr.IsUnspecified() ||
+		cgnatPrefix.Contains(addr)
 }

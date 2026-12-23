@@ -4,6 +4,14 @@ A chronological log of live production quirks, API surprises, and fixes encounte
 
 ---
 
+## 2026-12-23 — NASA APOD Scrape URL Allowlisting & Redirect/IP Hardening
+
+- **Symptom / Risk:** `buildAPODFeedEntry` accepted any RSS `<link>` string with only `strings.TrimSpace`, and `NASASource.extractAPODPageImage` fetched `sourceURL` using the shared `http.Client` with default redirect following and no IP filtering (CWE-918 SSRF risk if the RSS feed or a redirect pointed to an internal or non-NASA host).
+- **Root cause:** Missing scheme/host validation on `entry.Link` and `pageURL`, unrestricted redirect following, and no post-DNS IP filtering on outbound scraping connections.
+- **Fix:** Added an HTTPS host allowlist (`apod.nasa.gov` and `science.nasa.gov`, rejecting userinfo and unexpected ports) in `internal/sources/nasa.go` enforced in both `buildAPODFeedEntry` (falling back to the default `https://apod.nasa.gov/apod/apYYMMDD.html` URL on invalid links) and `extractAPODPageImage`. Cloned the HTTP client for scraping with a `CheckRedirect` allowlist check and a `DialContext` wrapper that blocks loopback, private, link-local, multicast, CGNAT, and unspecified IPs after DNS resolution while preserving custom `http.RoundTripper` test mocks. Added in-memory regression tests in `internal/sources/sources_test.go`.
+
+---
+
 ## 2026-12-01 — Art Institute Cloud Run `403`, Diagnostic Logging & Cleveland Museum Fallback
 
 - **Symptom:** The first scheduled 7:00 AM Cloud Run Job (`daily-commonplace-66s22`) ran on time with `vertex-ai:gemini-4-hydrogen` and delivered Space (*A Year of Sunspots*) and History (*Archie MacLaren*), but dropped the Art pillar with `art: artic api returned status 403` (despite `api.artic.edu` returning `200 OK` locally).

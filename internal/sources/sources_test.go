@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -422,6 +423,321 @@ func TestNASASource_FallsBackToAPODFeedOnAPI500(t *testing.T) {
 	if item.ImageURL != wantImg {
 		t.Errorf("NASASource.Fetch(%v).ImageURL = %q, want %q", date, item.ImageURL, wantImg)
 	}
+}
+
+func TestNASASource_RejectsUnsafeRSSLinkAndFallsBackToDefaultAPODPage(t *testing.T) {
+	cases := []struct {
+		name string
+		link string
+	}{
+		{name: "loopback_http", link: "http://127.0.0.1:8080/ssrf-marker"},
+		{name: "metadata_ip", link: "http://169.254.169.254/latest/meta-data/"},
+		{name: "non_nasa_https", link: "https://evil.example/apod"},
+		{name: "http_scheme_on_nasa", link: "http://apod.nasa.gov/apod/ap261130.html"},
+		{name: "userinfo_smuggling", link: "https://apod.nasa.gov@evil.example/apod"},
+		{name: "unexpected_port", link: "https://apod.nasa.gov:8443/apod/ap261130.html"},
+		{name: "subdomain_spoof", link: "https://apod.nasa.gov.evil.example/apod"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var unsafeHits int
+			var fallbackHits int
+			client := &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					switch {
+					case strings.Contains(r.URL.Path, "/feed/apod-basic/"):
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": []string{"application/rss+xml"}},
+							Body: io.NopCloser(strings.NewReader(`<?xml version="1.0" encoding="UTF-8" ?>
+<rss version="2.0" xmlns:apod="https://science.nasa.gov/apod/">
+<channel>
+	<item>
+		<title>Supermoon Before Star Cluster</title>
+		<link>` + tc.link + `</link>
+		<pubDate>Mon, 30 Nov 2026 05:05:00 +0000</pubDate>
+	</item>
+</channel>
+</rss>`)),
+						}, nil
+					case r.URL.String() == "https://apod.nasa.gov/apod/ap261130.html":
+						fallbackHits++
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": []string{"text/html"}},
+							Body:       io.NopCloser(strings.NewReader(`<html><body><img src="image/2611/safe_apod.jpg"></body></html>`)),
+						}, nil
+					case strings.Contains(r.URL.Host, "api.nasa.gov"):
+						return jsonResponse(http.StatusOK, `{
+							"date": "2026-11-30",
+							"title": "Supermoon Before Star Cluster",
+							"explanation": "Sometimes, the Moon visits the Pleiades.",
+							"media_type": "other",
+							"url": ""
+						}`), nil
+					default:
+						unsafeHits++
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": []string{"text/html"}},
+							Body:       io.NopCloser(strings.NewReader(`<html><body><img src="https://evil.example/leaked.jpg"></body></html>`)),
+						}, nil
+					}
+				}),
+			}
+
+			src := NewNASASource(client, "TEST_KEY")
+			date := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+			item, err := src.Fetch(t.Context(), date)
+			if err != nil {
+				t.Fatalf("NASASource.Fetch(%v) error = %v", date, err)
+			}
+			if unsafeHits != 0 {
+				t.Errorf("unsafe RSS link %q was fetched %d times, want 0", tc.link, unsafeHits)
+			}
+			if fallbackHits != 1 {
+				t.Errorf("default APOD fallback page was fetched %d times, want 1", fallbackHits)
+			}
+			wantSource := "https://apod.nasa.gov/apod/ap261130.html"
+			if item.SourceURL != wantSource {
+				t.Errorf("item.SourceURL = %q, want %q", item.SourceURL, wantSource)
+			}
+			wantImg := "https://apod.nasa.gov/apod/image/2611/safe_apod.jpg"
+			if item.ImageURL != wantImg {
+				t.Errorf("item.ImageURL = %q, want %q", item.ImageURL, wantImg)
+			}
+		})
+	}
+}
+
+func TestNASASource_BlocksRedirectsToDisallowedHosts(t *testing.T) {
+	disallowedTargets := []struct {
+		name     string
+		location string
+	}{
+		{name: "loopback", location: "http://127.0.0.1:8080/ssrf-marker"},
+		{name: "external_host", location: "https://evil.example/secret"},
+		{name: "http_downgrade", location: "http://science.nasa.gov/apod/"},
+		{name: "unexpected_port", location: "https://science.nasa.gov:8443/apod/"},
+	}
+
+	for _, tc := range disallowedTargets {
+		t.Run(tc.name, func(t *testing.T) {
+			var disallowedHits int
+			client := &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					switch {
+					case strings.Contains(r.URL.Path, "/feed/apod-basic/"):
+						return &http.Response{
+							StatusCode: http.StatusNotFound,
+							Body:       io.NopCloser(strings.NewReader("not found")),
+						}, nil
+					case r.URL.Host == "api.nasa.gov":
+						return jsonResponse(http.StatusOK, `{
+							"date": "2026-11-30",
+							"title": "Redirect Test",
+							"explanation": "Testing redirect protection.",
+							"media_type": "other",
+							"url": ""
+						}`), nil
+					case r.URL.Host == "apod.nasa.gov":
+						return &http.Response{
+							StatusCode: http.StatusFound,
+							Header:     http.Header{"Location": []string{tc.location}},
+							Body:       io.NopCloser(strings.NewReader("")),
+							Request:    r,
+						}, nil
+					default:
+						disallowedHits++
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": []string{"text/html"}},
+							Body:       io.NopCloser(strings.NewReader(`<html><body><img src="https://evil.example/leaked.jpg"></body></html>`)),
+						}, nil
+					}
+				}),
+			}
+
+			src := NewNASASource(client, "TEST_KEY")
+			date := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+			item, err := src.Fetch(t.Context(), date)
+			if err != nil {
+				t.Fatalf("NASASource.Fetch(%v) error = %v", date, err)
+			}
+			if disallowedHits != 0 {
+				t.Errorf("redirect target %q was fetched %d times, want 0", tc.location, disallowedHits)
+			}
+			if item.ImageURL != "" {
+				t.Errorf("item.ImageURL = %q, want empty string when redirect is blocked", item.ImageURL)
+			}
+		})
+	}
+}
+
+func TestNASASource_AllowsRedirectBetweenAllowedNASAHostsAndScrapesSciencePage(t *testing.T) {
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch {
+			case strings.Contains(r.URL.Path, "/feed/apod-basic/"):
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/rss+xml"}},
+					Body: io.NopCloser(strings.NewReader(`<?xml version="1.0" encoding="UTF-8" ?>
+<rss version="2.0" xmlns:apod="https://science.nasa.gov/apod/">
+<channel>
+	<item>
+		<title>Supermoon Before Star Cluster</title>
+		<link>https://science.nasa.gov/image-article/apod-2026-november-30/</link>
+		<pubDate>Mon, 30 Nov 2026 05:05:00 +0000</pubDate>
+	</item>
+</channel>
+</rss>`)),
+				}, nil
+			case r.URL.Host == "api.nasa.gov":
+				return jsonResponse(http.StatusOK, `{
+					"date": "2026-11-30",
+					"title": "Supermoon Before Star Cluster",
+					"explanation": "Sometimes, the Moon visits the Pleiades.",
+					"media_type": "other",
+					"url": ""
+				}`), nil
+			case r.URL.String() == "https://science.nasa.gov/image-article/apod-2026-november-30/":
+				return &http.Response{
+					StatusCode: http.StatusMovedPermanently,
+					Header:     http.Header{"Location": []string{"https://apod.nasa.gov/apod/ap261130.html"}},
+					Body:       io.NopCloser(strings.NewReader("")),
+					Request:    r,
+				}, nil
+			case r.URL.String() == "https://apod.nasa.gov/apod/ap261130.html":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/html"}},
+					Body:       io.NopCloser(strings.NewReader(`<html><body><img src="https://assets.science.nasa.gov/dynamicimage/assets/science/cds/apod/apod/2026/november/moon.jpg"></body></html>`)),
+				}, nil
+			default:
+				t.Fatalf("unexpected request URL: %s", r.URL.String())
+				return nil, nil
+			}
+		}),
+	}
+
+	src := NewNASASource(client, "TEST_KEY")
+	date := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	item, err := src.Fetch(t.Context(), date)
+	if err != nil {
+		t.Fatalf("NASASource.Fetch(%v) error = %v", date, err)
+	}
+	wantImg := "https://assets.science.nasa.gov/dynamicimage/assets/science/cds/apod/apod/2026/november/moon.jpg"
+	if item.ImageURL != wantImg {
+		t.Errorf("item.ImageURL = %q, want %q", item.ImageURL, wantImg)
+	}
+	wantSource := "https://science.nasa.gov/image-article/apod-2026-november-30/"
+	if item.SourceURL != wantSource {
+		t.Errorf("item.SourceURL = %q, want %q", item.SourceURL, wantSource)
+	}
+}
+
+func TestSafeAPODDialContext_BlocksUnsafeIPsAndAllowsPublicIPs(t *testing.T) {
+	disallowedIPs := []string{
+		"127.0.0.1",
+		"::1",
+		"::ffff:127.0.0.1",
+		"10.0.0.1",
+		"172.16.0.1",
+		"192.168.1.1",
+		"169.254.169.254",
+		"::ffff:169.254.169.254",
+		"fe80::1",
+		"fc00::1",
+		"0.0.0.0",
+		"::",
+		"100.64.0.1",
+	}
+
+	for _, rawIP := range disallowedIPs {
+		t.Run("reject_"+rawIP, func(t *testing.T) {
+			dialCalled := false
+			dialFn := safeAPODDialContext(
+				func(_ context.Context, _, _ string) (net.Conn, error) {
+					dialCalled = true
+					return nil, errors.New("should not dial disallowed IP")
+				},
+				func(_ context.Context, _ string) ([]net.IPAddr, error) {
+					return []net.IPAddr{{IP: net.ParseIP(rawIP)}}, nil
+				},
+			)
+			if _, err := dialFn(t.Context(), "tcp", "apod.nasa.gov:443"); err == nil {
+				t.Errorf("safeAPODDialContext allowed resolved IP %s, want error", rawIP)
+			}
+			if dialCalled {
+				t.Errorf("baseDial was called for disallowed IP %s", rawIP)
+			}
+		})
+	}
+
+	t.Run("reject_mixed_public_and_private", func(t *testing.T) {
+		dialCalled := false
+		dialFn := safeAPODDialContext(
+			func(_ context.Context, _, _ string) (net.Conn, error) {
+				dialCalled = true
+				return nil, nil
+			},
+			func(_ context.Context, _ string) ([]net.IPAddr, error) {
+				return []net.IPAddr{
+					{IP: net.ParseIP("198.116.4.182")},
+					{IP: net.ParseIP("127.0.0.1")},
+				}, nil
+			},
+		)
+		if _, err := dialFn(t.Context(), "tcp", "apod.nasa.gov:443"); err == nil {
+			t.Errorf("safeAPODDialContext allowed mixed public/loopback DNS response, want error")
+		}
+		if dialCalled {
+			t.Errorf("baseDial was called for mixed DNS response")
+		}
+	})
+
+	t.Run("allow_public_ip_and_dial_resolved_literal", func(t *testing.T) {
+		var dialedAddr string
+		dialFn := safeAPODDialContext(
+			func(_ context.Context, _, address string) (net.Conn, error) {
+				dialedAddr = address
+				c1, c2 := net.Pipe()
+				_ = c2.Close()
+				return c1, nil
+			},
+			func(_ context.Context, _ string) ([]net.IPAddr, error) {
+				return []net.IPAddr{{IP: net.ParseIP("198.116.4.182")}}, nil
+			},
+		)
+		conn, err := dialFn(t.Context(), "tcp", "apod.nasa.gov:443")
+		if err != nil {
+			t.Fatalf("safeAPODDialContext failed for public IP: %v", err)
+		}
+		_ = conn.Close()
+		if dialedAddr != "198.116.4.182:443" {
+			t.Errorf("baseDial address = %q, want %q", dialedAddr, "198.116.4.182:443")
+		}
+	})
+
+	t.Run("safeAPODTransport_clones_http_transport_without_mutating", func(t *testing.T) {
+		orig := &http.Transport{}
+		wrapped := safeAPODTransport(orig)
+		wrappedTr, ok := wrapped.(*http.Transport)
+		if !ok {
+			t.Fatalf("safeAPODTransport returned %T, want *http.Transport", wrapped)
+		}
+		if wrappedTr == orig {
+			t.Errorf("safeAPODTransport returned original *http.Transport pointer instead of a clone")
+		}
+		if orig.DialContext != nil {
+			t.Errorf("safeAPODTransport mutated original *http.Transport.DialContext")
+		}
+		if wrappedTr.DialContext == nil {
+			t.Errorf("wrapped *http.Transport.DialContext is nil, want safe dialer")
+		}
+	})
 }
 
 func TestWikipediaSource_FetchFeaturedAndOnThisDay(t *testing.T) {

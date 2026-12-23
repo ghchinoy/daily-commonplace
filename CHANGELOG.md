@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **NASA APOD scrape SSRF protection:** Validated RSS `<link>` and scraped APOD page URLs against an HTTPS host allowlist (`apod.nasa.gov`, `science.nasa.gov`) with no userinfo or unexpected ports, enforced the same allowlist across all HTTP redirects in `extractAPODPageImage`, and wrapped transport dialing to reject loopback, private, link-local, multicast, CGNAT, and unspecified IP addresses after DNS resolution.
 - **Local Docker build context & Cloud Run `.env` isolation:** Added `.dockerignore` excluding `.env` and local artifacts from Docker build layers, and updated `config.Load()` to skip reading `.env` whenever `CLOUD_RUN_JOB` or `K_SERVICE` is set.
 
 ### Fixed
