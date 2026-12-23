@@ -298,6 +298,7 @@ func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName st
 
 	toolbar := fmt.Sprintf(`
 <style>
+  html { scroll-padding-top: var(--cp-bar-height, 72px); }
   @media print { #commonplace-preview-bar { display: none !important; } }
   #commonplace-preview-bar {
     position: sticky; top: 0; z-index: 9999;
@@ -325,6 +326,10 @@ func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName st
   #commonplace-preview-bar button.cp-primary:hover { background: #9C4420; }
   #commonplace-preview-bar button:disabled { opacity: 0.6; cursor: wait; }
   #cp-status { font-size: 12px; color: #D8CFC4; }
+  @media (max-width: 640px) {
+    html { scroll-padding-top: 0; }
+    #commonplace-preview-bar { position: static; }
+  }
 </style>
 <div id="commonplace-preview-bar">
   <div class="cp-group">
@@ -378,6 +383,23 @@ async function cpSendEmail() {
     btn.disabled = false;
   }
 }
+(function() {
+  const bar = document.getElementById('commonplace-preview-bar');
+  if (!bar) return;
+  function syncBarHeight() {
+    if (window.getComputedStyle(bar).position !== 'sticky') {
+      document.documentElement.style.setProperty('--cp-bar-height', '0px');
+      return;
+    }
+    const height = Math.ceil(bar.getBoundingClientRect().height);
+    document.documentElement.style.setProperty('--cp-bar-height', (height + 8) + 'px');
+  }
+  syncBarHeight();
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(syncBarHeight).observe(bar);
+  }
+  window.addEventListener('resize', syncBarHeight);
+})();
 </script>
 `, safeGen, safeMailer, safeDate, safeDate, safeDate, safeTo, authRequiredJS)
 

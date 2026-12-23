@@ -4,6 +4,14 @@ A chronological log of live production quirks, API surprises, and fixes encounte
 
 ---
 
+## 2026-12-23 — Preview Toolbar `scroll-padding-top` Sync & Mobile Unstick (WCAG 2.2 SC 2.4.11)
+
+- **Symptom:** During keyboard `Shift+Tab` navigation on `GET /`, `#commonplace-preview-bar` (`position: sticky; top: 0; z-index: 9999`) completely hid focused newsletter links behind its 114px wrapped bar at `390×844` and partially obscured linked images at `1280×800`, violating WCAG 2.2 SC 2.4.11 (Focus Not Obscured — Minimum) and Common Failure F110.
+- **Root cause:** `injectPreviewToolbar` in `internal/server/server.go` pinned `#commonplace-preview-bar` with `position: sticky` without setting `scroll-padding-top` on `html` or unsticking the wrapped bar on narrow viewports.
+- **Fix:** Added `html { scroll-padding-top: var(--cp-bar-height, 72px); }`, added a `@media (max-width: 640px)` rule setting `#commonplace-preview-bar` to `position: static` and `scroll-padding-top: 0`, and extended the inline preview script to observe `#commonplace-preview-bar` with `ResizeObserver` (and `window` `resize`) to sync `--cp-bar-height` to `Math.ceil(height) + 8` px while sticky or `0px` otherwise. Extended `TestServer_Endpoints` to verify both the injected preview rules and that `GET /text` and rendered email HTML remain clean.
+
+---
+
 ## 2026-12-23 — Hardening `POST /send` Auth, CSRF Protection, Recipient Allowlist & Loopback Bind
 
 - **Symptom:** `commonplace serve` bound all interfaces (`":" + cfg.Port`) even for local preview sessions, while `POST /send` failed open when `SEND_AUTH_TOKEN` was empty, accepted URL query parameters (`?to=...&date=...`) with `Content-Type: text/plain` and cross-origin headers, used `strings.TrimPrefix` for Bearer auth, and passed arbitrary `to` overrides directly to the configured mailer.
