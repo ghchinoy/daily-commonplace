@@ -4,8 +4,10 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -152,16 +154,20 @@ func (s *NewsletterService) FetchEdition(ctx context.Context, date time.Time, re
 	return entry, nil
 }
 
+// ErrRecipientNotAllowed is returned when a caller attempts to override the
+// recipient email to an address not permitted by EMAIL_TO or ALLOWED_SEND_RECIPIENTS.
+var ErrRecipientNotAllowed = errors.New("recipient not allowed")
+
 // SendEdition generates (or loads from cache) the Edition for date and delivers it via Mailer.
 func (s *NewsletterService) SendEdition(ctx context.Context, date time.Time, toOverride string, refresh bool) (model.Edition, mailer.Receipt, error) {
-	entry, err := s.FetchEdition(ctx, date, refresh)
+	recipient, err := s.resolveRecipient(toOverride)
 	if err != nil {
 		return model.Edition{}, mailer.Receipt{}, err
 	}
 
-	recipient := s.Config.EmailTo
-	if toOverride != "" {
-		recipient = toOverride
+	entry, err := s.FetchEdition(ctx, date, refresh)
+	if err != nil {
+		return model.Edition{}, mailer.Receipt{}, err
 	}
 
 	receipt, err := s.Mailer.Send(ctx, mailer.Message{
@@ -185,4 +191,27 @@ func (s *NewsletterService) SendEdition(ctx context.Context, date time.Time, toO
 	)
 
 	return entry.Edition, receipt, nil
+}
+
+func (s *NewsletterService) resolveRecipient(toOverride string) (string, error) {
+	override := strings.TrimSpace(toOverride)
+	if override == "" {
+		return s.Config.EmailTo, nil
+	}
+	if s.isRecipientAllowed(override) {
+		return override, nil
+	}
+	return "", fmt.Errorf("%w: %q is not in EMAIL_TO or ALLOWED_SEND_RECIPIENTS", ErrRecipientNotAllowed, override)
+}
+
+func (s *NewsletterService) isRecipientAllowed(candidate string) bool {
+	if s.Config.EmailTo != "" && strings.EqualFold(candidate, s.Config.EmailTo) {
+		return true
+	}
+	for _, allowed := range s.Config.AllowedSendRecipients {
+		if strings.EqualFold(candidate, strings.TrimSpace(allowed)) {
+			return true
+		}
+	}
+	return false
 }

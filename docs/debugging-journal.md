@@ -4,6 +4,17 @@ A chronological log of live production quirks, API surprises, and fixes encounte
 
 ---
 
+## 2026-12-23 — Hardening `POST /send` Auth, CSRF Protection, Recipient Allowlist & Loopback Bind
+
+- **Symptom:** `commonplace serve` bound all interfaces (`":" + cfg.Port`) even for local preview sessions, while `POST /send` failed open when `SEND_AUTH_TOKEN` was empty, accepted URL query parameters (`?to=...&date=...`) with `Content-Type: text/plain` and cross-origin headers, used `strings.TrimPrefix` for Bearer auth, and passed arbitrary `to` overrides directly to the configured mailer.
+- **Root cause:** Local-first defaults lacked explicit interface binding, CSRF origin checks, strict JSON/header parsing, and recipient allowlisting.
+- **Fix:**
+  - Added `HOST` config (defaulting to `127.0.0.1`, or `0.0.0.0` when `K_SERVICE` is set), bound `net.JoinHostPort(cfg.Host, cfg.Port)` in `cmd/commonplace/main.go`, and refused non-loopback startup unless `SEND_AUTH_TOKEN` is configured.
+  - Wrapped the HTTP mux in `internal/server/server.go` with Go's standard `http.NewCrossOriginProtection()`, required `Content-Type: application/json` with strict JSON decoding, rejected query parameters on `POST /send`, and switched Bearer parsing to `strings.CutPrefix`.
+  - Restricted `to` overrides in `internal/service/service.go` to `EMAIL_TO` or `ALLOWED_SEND_RECIPIENTS`, and updated the browser preview toolbar to prompt for `SEND_AUTH_TOKEN` when required.
+
+---
+
 ## 2026-12-01 — Art Institute Cloud Run `403`, Diagnostic Logging & Cleveland Museum Fallback
 
 - **Symptom:** The first scheduled 7:00 AM Cloud Run Job (`daily-commonplace-66s22`) ran on time with `vertex-ai:gemini-4-hydrogen` and delivered Space (*A Year of Sunspots*) and History (*Archie MacLaren*), but dropped the Art pillar with `art: artic api returned status 403` (despite `api.artic.edu` returning `200 OK` locally).

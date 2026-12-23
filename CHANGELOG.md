@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Hardened `commonplace serve` bind address, CSRF protection, and `POST /send` authorization:** Defaulted `HOST` to loopback (`127.0.0.1` locally, `0.0.0.0` on Cloud Run via `K_SERVICE`), refused non-loopback startup when `SEND_AUTH_TOKEN` is unset, wrapped routes with `http.NewCrossOriginProtection()`, required `Content-Type: application/json` and valid JSON bodies without URL query parameters on `POST /send`, enforced an exact `Bearer ` prefix via `strings.CutPrefix`, restricted `to` overrides to `EMAIL_TO` or `ALLOWED_SEND_RECIPIENTS`, and updated the preview toolbar to prompt for `SEND_AUTH_TOKEN` when required.
 - **Local Docker build context & Cloud Run `.env` isolation:** Added `.dockerignore` excluding `.env` and local artifacts from Docker build layers, and updated `config.Load()` to skip reading `.env` whenever `CLOUD_RUN_JOB` or `K_SERVICE` is set.
 
 ### Fixed
