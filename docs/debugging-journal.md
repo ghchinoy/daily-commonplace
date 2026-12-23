@@ -4,6 +4,14 @@ A chronological log of live production quirks, API surprises, and fixes encounte
 
 ---
 
+## 2026-12-23 — Newsletter HTML WCAG 2.2 Color Contrast & Centralized Palette Tokens
+
+- **Symptom:** Automated axe-core WCAG 2.2 Level A/AA audits on `GET /` flagged 9 serious `color-contrast` violations in `internal/render/templates/newsletter.html`: `#8A8177` on `#FFFFFF` (3.83:1) for masthead metadata and image captions, `#8A8177` on `#FCFBF9` (3.70:1) for the `UNTIL TOMORROW` closing eyebrow, `#9A9187` on `#FFFFFF` (3.10:1) for the footer colophon, and unhidden `#C4B9AA` decorative middle dots (1.93:1).
+- **Root cause:** Hex color literals were duplicated directly across inline `style` attributes in `newsletter.html` with no automated contrast guardrail, and the decorative opening divider lacked `aria-hidden="true"` (WCAG 2.2 SC 1.1.1 Situation F).
+- **Fix:** Introduced a semantic `render.Palette` struct (`DefaultPalette()`) in `internal/render/renderer.go` passed into `newsletter.html` so Go's `html/template` renders email-safe literal inline hex values (zero CSS custom properties). Mapped masthead metadata, image captions, and the closing eyebrow to `#6D665E` (5.66:1 on `#FFFFFF`, 5.47:1 on `#FCFBF9`), mapped the footer colophon to `#756D64` (5.09:1 on `#FFFFFF`, 4.92:1 on `#FCFBF9`), added `aria-hidden="true"` to the decorative opening divider, and locked in WCAG 2.2 relative luminance contrast tests using only the Go standard library in `internal/render/renderer_test.go`.
+
+---
+
 ## 2026-12-01 — Art Institute Cloud Run `403`, Diagnostic Logging & Cleveland Museum Fallback
 
 - **Symptom:** The first scheduled 7:00 AM Cloud Run Job (`daily-commonplace-66s22`) ran on time with `vertex-ai:gemini-4-hydrogen` and delivered Space (*A Year of Sunspots*) and History (*Archie MacLaren*), but dropped the Art pillar with `art: artic api returned status 403` (despite `api.artic.edu` returning `200 OK` locally).
