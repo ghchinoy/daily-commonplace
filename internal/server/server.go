@@ -203,13 +203,18 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 		date = parsed
 	}
 
-	toOverride := strings.TrimSpace(body.To)
-	edition, receipt, err := s.Service.SendEdition(r.Context(), date, toOverride, body.Refresh)
+	recipient, err := s.Service.ResolveAllowedRecipient(body.To)
 	if err != nil {
 		if errors.Is(err, service.ErrRecipientNotAllowed) {
 			writeJSONError(w, http.StatusForbidden, err.Error())
 			return
 		}
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	edition, receipt, err := s.Service.SendEdition(r.Context(), date, recipient, body.Refresh)
+	if err != nil {
 		s.Logger.Error("send newsletter failed", "error", err)
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return

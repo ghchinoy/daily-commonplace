@@ -154,20 +154,20 @@ func (s *NewsletterService) FetchEdition(ctx context.Context, date time.Time, re
 	return entry, nil
 }
 
-// ErrRecipientNotAllowed is returned when a caller attempts to override the
+// ErrRecipientNotAllowed is returned when an HTTP caller attempts to override the
 // recipient email to an address not permitted by EMAIL_TO or ALLOWED_SEND_RECIPIENTS.
 var ErrRecipientNotAllowed = errors.New("recipient not allowed")
 
 // SendEdition generates (or loads from cache) the Edition for date and delivers it via Mailer.
 func (s *NewsletterService) SendEdition(ctx context.Context, date time.Time, toOverride string, refresh bool) (model.Edition, mailer.Receipt, error) {
-	recipient, err := s.resolveRecipient(toOverride)
+	entry, err := s.FetchEdition(ctx, date, refresh)
 	if err != nil {
 		return model.Edition{}, mailer.Receipt{}, err
 	}
 
-	entry, err := s.FetchEdition(ctx, date, refresh)
-	if err != nil {
-		return model.Edition{}, mailer.Receipt{}, err
+	recipient := s.Config.EmailTo
+	if trimmed := strings.TrimSpace(toOverride); trimmed != "" {
+		recipient = trimmed
 	}
 
 	receipt, err := s.Mailer.Send(ctx, mailer.Message{
@@ -193,7 +193,9 @@ func (s *NewsletterService) SendEdition(ctx context.Context, date time.Time, toO
 	return entry.Edition, receipt, nil
 }
 
-func (s *NewsletterService) resolveRecipient(toOverride string) (string, error) {
+// ResolveAllowedRecipient validates an HTTP recipient override against EMAIL_TO
+// and ALLOWED_SEND_RECIPIENTS, returning EMAIL_TO when toOverride is empty.
+func (s *NewsletterService) ResolveAllowedRecipient(toOverride string) (string, error) {
 	override := strings.TrimSpace(toOverride)
 	if override == "" {
 		return s.Config.EmailTo, nil
