@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -17,10 +18,20 @@ import (
 	"github.com/ghchinoy/devfest2026/newsletter/internal/sources"
 )
 
+// ErrRefreshCooldown is returned when a forced refresh is requested for a date
+// before its cooldown window has elapsed.
+var ErrRefreshCooldown = errors.New("refresh rate limited for this date")
+
 // CachedEdition stores a generated edition along with its pre-rendered HTML and text.
 type CachedEdition struct {
 	Edition  model.Edition
 	Rendered render.Rendered
+}
+
+type inflightCall struct {
+	done  chan struct{}
+	entry CachedEdition
+	err   error
 }
 
 // NewsletterService orchestrates fetching, editorial synthesis, rendering,
@@ -33,8 +44,13 @@ type NewsletterService struct {
 	Mailer   mailer.Mailer
 	Logger   *slog.Logger
 
-	mu    sync.RWMutex
-	cache map[string]CachedEdition
+	now             func() time.Time
+	refreshCooldown time.Duration
+
+	mu          sync.Mutex
+	cache       *editionCache
+	inflight    map[string]*inflightCall
+	lastRefresh map[string]time.Time
 }
 
 // New creates a NewsletterService.
@@ -49,20 +65,42 @@ func New(
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &NewsletterService{
-		Config:   cfg,
-		Sources:  srcs,
-		Writer:   writer,
-		Renderer: renderer,
-		Mailer:   ml,
-		Logger:   logger,
-		cache:    make(map[string]CachedEdition),
+	cooldown := cfg.RefreshCooldown
+	if cooldown <= 0 {
+		cooldown = DefaultRefreshCooldown
 	}
+	return &NewsletterService{
+		Config:          cfg,
+		Sources:         srcs,
+		Writer:          writer,
+		Renderer:        renderer,
+		Mailer:          ml,
+		Logger:          logger,
+		now:             time.Now,
+		refreshCooldown: cooldown,
+		cache:           newEditionCache(cfg.CacheMaxEntries, cfg.CacheTTL),
+		inflight:        make(map[string]*inflightCall),
+		lastRefresh:     make(map[string]time.Time),
+	}
+}
+
+func (s *NewsletterService) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 // Today returns the current date in the configured timezone.
 func (s *NewsletterService) Today() time.Time {
-	return time.Now().In(s.Config.LoadLocation())
+	return s.currentTime().In(s.Config.LoadLocation())
+}
+
+// CacheLen returns the number of editions currently stored in the bounded cache.
+func (s *NewsletterService) CacheLen() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cache.len()
 }
 
 // FetchSource fetches a single public source pillar for the given date.
@@ -71,24 +109,95 @@ func (s *NewsletterService) FetchSource(ctx context.Context, pillar model.Pillar
 }
 
 // FetchEdition returns a generated and rendered Edition for date, using the
-// in-memory cache unless refresh is true.
+// bounded in-memory LRU cache unless refresh is true. Concurrent requests for
+// the same date share a single in-flight build.
 func (s *NewsletterService) FetchEdition(ctx context.Context, date time.Time, refresh bool) (CachedEdition, error) {
 	key := date.Format("2006-01-02")
 
+	cached, waitCall, ownCall, err := s.acquireEditionSlot(key, refresh)
+	if err != nil {
+		return CachedEdition{}, err
+	}
+	if waitCall != nil {
+		select {
+		case <-waitCall.done:
+			return waitCall.entry, waitCall.err
+		case <-ctx.Done():
+			return CachedEdition{}, ctx.Err()
+		}
+	}
+	if ownCall == nil {
+		s.Logger.Info("serving cached newsletter edition",
+			"date", key,
+			"subject", cached.Edition.Subject,
+			"generated_by", cached.Edition.GeneratedBy,
+		)
+		return cached, nil
+	}
+
+	defer func() {
+		s.mu.Lock()
+		delete(s.inflight, key)
+		s.mu.Unlock()
+		close(ownCall.done)
+	}()
+
+	entry, buildErr := s.buildEdition(ctx, date, key, refresh)
+	ownCall.entry = entry
+	ownCall.err = buildErr
+
+	if buildErr == nil {
+		s.mu.Lock()
+		s.cache.set(key, entry, s.currentTime())
+		s.mu.Unlock()
+	}
+	return entry, buildErr
+}
+
+func (s *NewsletterService) acquireEditionSlot(key string, refresh bool) (cached CachedEdition, waitCall *inflightCall, ownCall *inflightCall, err error) {
+	now := s.currentTime()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if !refresh {
-		s.mu.RLock()
-		cached, ok := s.cache[key]
-		s.mu.RUnlock()
-		if ok {
-			s.Logger.Info("serving cached newsletter edition",
-				"date", key,
-				"subject", cached.Edition.Subject,
-				"generated_by", cached.Edition.GeneratedBy,
-			)
-			return cached, nil
+		if entry, ok := s.cache.get(key, now); ok {
+			return entry, nil, nil, nil
 		}
 	}
 
+	if existing, ok := s.inflight[key]; ok {
+		return CachedEdition{}, existing, nil, nil
+	}
+
+	if refresh && s.refreshCooldown > 0 {
+		if last, ok := s.lastRefresh[key]; ok {
+			if elapsed := now.Sub(last); elapsed < s.refreshCooldown {
+				remaining := (s.refreshCooldown - elapsed).Round(time.Second)
+				if remaining < time.Second {
+					remaining = time.Second
+				}
+				return CachedEdition{}, nil, nil, fmt.Errorf("%w: try again in %s", ErrRefreshCooldown, remaining)
+			}
+		}
+		s.pruneRefreshHistoryLocked(now)
+		s.lastRefresh[key] = now
+	}
+
+	call := &inflightCall{done: make(chan struct{})}
+	s.inflight[key] = call
+	return CachedEdition{}, nil, call, nil
+}
+
+func (s *NewsletterService) pruneRefreshHistoryLocked(now time.Time) {
+	for k, ts := range s.lastRefresh {
+		if now.Sub(ts) >= s.refreshCooldown {
+			delete(s.lastRefresh, k)
+		}
+	}
+}
+
+func (s *NewsletterService) buildEdition(ctx context.Context, date time.Time, key string, refresh bool) (CachedEdition, error) {
 	start := time.Now()
 	s.Logger.Info("generating newsletter edition", "date", key, "refresh", refresh)
 
@@ -140,16 +249,10 @@ func (s *NewsletterService) FetchEdition(ctx context.Context, date time.Time, re
 		"total_duration_ms", time.Since(start).Milliseconds(),
 	)
 
-	entry := CachedEdition{
+	return CachedEdition{
 		Edition:  edition,
 		Rendered: rendered,
-	}
-
-	s.mu.Lock()
-	s.cache[key] = entry
-	s.mu.Unlock()
-
-	return entry, nil
+	}, nil
 }
 
 // SendEdition generates (or loads from cache) the Edition for date and delivers it via Mailer.

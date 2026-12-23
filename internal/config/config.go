@@ -4,6 +4,7 @@ package config
 import (
 	"bufio"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,8 +17,11 @@ type Config struct {
 	Location          string // IANA timezone, e.g. "America/New_York" or "UTC"
 
 	// HTTP server
-	Port          string
-	SendAuthToken string
+	Port            string
+	SendAuthToken   string
+	CacheMaxEntries int
+	CacheTTL        time.Duration
+	RefreshCooldown time.Duration
 
 	// Public source APIs
 	NASAAPIKey         string
@@ -62,6 +66,9 @@ func Load() Config {
 		Location:            getEnv("NEWSLETTER_TIMEZONE", "UTC"),
 		Port:                getEnv("PORT", "8080"),
 		SendAuthToken:       strings.TrimSpace(os.Getenv("SEND_AUTH_TOKEN")),
+		CacheMaxEntries:     getEnvInt("CACHE_MAX_ENTRIES", 32),
+		CacheTTL:            getEnvDuration("CACHE_TTL", 24*time.Hour),
+		RefreshCooldown:     getEnvDuration("REFRESH_COOLDOWN", time.Minute),
 		NASAAPIKey:          getEnv("NASA_API_KEY", "DEMO_KEY"),
 		WikimediaUserAgent:  getEnv("WIKIMEDIA_USER_AGENT", "TheDailyCommonplace/1.0 (personal-newsletter; Go-http-client)"),
 		HTTPTimeout:         15 * time.Second,
@@ -95,6 +102,30 @@ func getEnv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func getEnvInt(key string, fallback int) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
+}
+
+func getEnvDuration(key string, fallback time.Duration) time.Duration {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		return fallback
+	}
+	return d
 }
 
 // loadDotEnv parses KEY=VALUE pairs from path and sets any keys not already

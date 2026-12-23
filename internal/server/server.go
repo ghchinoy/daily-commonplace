@@ -19,6 +19,13 @@ import (
 	"github.com/ghchinoy/devfest2026/newsletter/internal/sources"
 )
 
+const (
+	// maxPastDays is the maximum number of days before today allowed in HTTP date queries.
+	maxPastDays = 30
+	// maxFutureDays is the maximum number of days after today allowed in HTTP date queries.
+	maxFutureDays = 1
+)
+
 // Server wraps the HTTP handlers for querying, previewing, and sending the newsletter.
 type Server struct {
 	Service *service.NewsletterService
@@ -48,38 +55,55 @@ func (s *Server) Handler() http.Handler {
 	return s.loggingMiddleware(mux)
 }
 
-func (s *Server) handlePreviewHTML(w http.ResponseWriter, r *http.Request) {
+func (s *Server) fetchEditionForRequest(w http.ResponseWriter, r *http.Request, logLabel string) (service.CachedEdition, bool) {
+	refresh := parseBoolQuery(r, "refresh")
+	if refresh && !s.isAuthorized(r) {
+		writeJSONError(w, http.StatusUnauthorized, "missing or invalid bearer token")
+		return service.CachedEdition{}, false
+	}
+
 	date, err := s.parseDateQuery(r)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
+		return service.CachedEdition{}, false
 	}
-	refresh := parseBoolQuery(r, "refresh")
 
 	entry, err := s.Service.FetchEdition(r.Context(), date, refresh)
 	if err != nil {
-		s.Logger.Error("preview html failed", "error", err)
+		if errors.Is(err, service.ErrRefreshCooldown) {
+			writeJSONError(w, http.StatusTooManyRequests, err.Error())
+			return service.CachedEdition{}, false
+		}
+		s.Logger.Error(logLabel+" failed", "error", err)
 		writeJSONError(w, http.StatusBadGateway, err.Error())
+		return service.CachedEdition{}, false
+	}
+	return entry, true
+}
+
+func (s *Server) handlePreviewHTML(w http.ResponseWriter, r *http.Request) {
+	entry, ok := s.fetchEditionForRequest(w, r, "preview html")
+	if !ok {
 		return
 	}
 
+	minDate, maxDate := s.allowedDateRange()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(w, injectPreviewToolbar(entry.Rendered.HTML, entry.Edition, s.Service.Config.EmailTo, s.Service.Mailer.Name()))
+	_, _ = io.WriteString(w, injectPreviewToolbar(
+		entry.Rendered.HTML,
+		entry.Edition,
+		s.Service.Config.EmailTo,
+		s.Service.Mailer.Name(),
+		s.Service.Config.SendAuthToken != "",
+		minDate.Format("2006-01-02"),
+		maxDate.Format("2006-01-02"),
+	))
 }
 
 func (s *Server) handlePreviewText(w http.ResponseWriter, r *http.Request) {
-	date, err := s.parseDateQuery(r)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	refresh := parseBoolQuery(r, "refresh")
-
-	entry, err := s.Service.FetchEdition(r.Context(), date, refresh)
-	if err != nil {
-		s.Logger.Error("preview text failed", "error", err)
-		writeJSONError(w, http.StatusBadGateway, err.Error())
+	entry, ok := s.fetchEditionForRequest(w, r, "preview text")
+	if !ok {
 		return
 	}
 
@@ -89,17 +113,8 @@ func (s *Server) handlePreviewText(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleNewsletterJSON(w http.ResponseWriter, r *http.Request) {
-	date, err := s.parseDateQuery(r)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	refresh := parseBoolQuery(r, "refresh")
-
-	entry, err := s.Service.FetchEdition(r.Context(), date, refresh)
-	if err != nil {
-		s.Logger.Error("newsletter json failed", "error", err)
-		writeJSONError(w, http.StatusBadGateway, err.Error())
+	entry, ok := s.fetchEditionForRequest(w, r, "newsletter json")
+	if !ok {
 		return
 	}
 
@@ -134,12 +149,9 @@ type sendRequest struct {
 }
 
 func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
-	if token := s.Service.Config.SendAuthToken; token != "" {
-		provided := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if subtle.ConstantTimeCompare([]byte(provided), []byte(token)) != 1 {
-			writeJSONError(w, http.StatusUnauthorized, "missing or invalid bearer token")
-			return
-		}
+	if !s.isAuthorized(r) {
+		writeJSONError(w, http.StatusUnauthorized, "missing or invalid bearer token")
+		return
 	}
 
 	var body sendRequest
@@ -152,14 +164,10 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 		dateStr = strings.TrimSpace(body.Date)
 	}
 
-	date := s.Service.Today()
-	if dateStr != "" {
-		parsed, err := time.Parse("2006-01-02", dateStr)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("invalid date %q: expected YYYY-MM-DD", dateStr))
-			return
-		}
-		date = parsed
+	date, err := s.parseDateString(dateStr)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
 	refresh := parseBoolQuery(r, "refresh") || body.Refresh
@@ -170,6 +178,10 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 
 	edition, receipt, err := s.Service.SendEdition(r.Context(), date, toOverride, refresh)
 	if err != nil {
+		if errors.Is(err, service.ErrRefreshCooldown) {
+			writeJSONError(w, http.StatusTooManyRequests, err.Error())
+			return
+		}
 		s.Logger.Error("send newsletter failed", "error", err)
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
@@ -194,14 +206,40 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+func (s *Server) isAuthorized(r *http.Request) bool {
+	token := s.Service.Config.SendAuthToken
+	if token == "" {
+		return true
+	}
+	auth := r.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, "Bearer ") {
+		return false
+	}
+	provided := strings.TrimPrefix(auth, "Bearer ")
+	return subtle.ConstantTimeCompare([]byte(provided), []byte(token)) == 1
+}
+
+func (s *Server) allowedDateRange() (minDate, maxDate time.Time) {
+	today := s.Service.Today()
+	todayDate := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)
+	return todayDate.AddDate(0, 0, -maxPastDays), todayDate.AddDate(0, 0, maxFutureDays)
+}
+
 func (s *Server) parseDateQuery(r *http.Request) (time.Time, error) {
-	raw := strings.TrimSpace(r.URL.Query().Get("date"))
+	return s.parseDateString(strings.TrimSpace(r.URL.Query().Get("date")))
+}
+
+func (s *Server) parseDateString(raw string) (time.Time, error) {
 	if raw == "" {
 		return s.Service.Today(), nil
 	}
 	parsed, err := time.Parse("2006-01-02", raw)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("invalid date %q: expected YYYY-MM-DD", raw)
+	}
+	minDate, maxDate := s.allowedDateRange()
+	if parsed.Before(minDate) || parsed.After(maxDate) {
+		return time.Time{}, fmt.Errorf("date %q is out of allowed range (%s to %s)", raw, minDate.Format("2006-01-02"), maxDate.Format("2006-01-02"))
 	}
 	return parsed, nil
 }
@@ -241,11 +279,18 @@ func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
 // injectPreviewToolbar adds a sticky browser-only preview bar at the top of GET /
 // with date navigation, regenerate, and one-click "Send to my inbox".
 // The actual email HTML rendered by Renderer is never modified.
-func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName string) string {
+func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName string, authRequired bool, minDate, maxDate string) string {
 	safeDate := html.EscapeString(ed.IssueDate)
 	safeGen := html.EscapeString(ed.GeneratedBy)
 	safeMailer := html.EscapeString(mailerName)
 	safeTo := html.EscapeString(defaultTo)
+	safeMin := html.EscapeString(minDate)
+	safeMax := html.EscapeString(maxDate)
+
+	regenControl := fmt.Sprintf(`<a class="cp-btn" href="/?date=%s&refresh=true">Regenerate</a>`, safeDate)
+	if authRequired {
+		regenControl = `<span class="cp-badge" title="Set Authorization: Bearer &lt;SEND_AUTH_TOKEN&gt; to regenerate">Regenerate: auth required</span>`
+	}
 
 	toolbar := fmt.Sprintf(`
 <style>
@@ -282,8 +327,8 @@ func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName st
     <strong style="letter-spacing:0.4px;">Preview Mode</strong>
     <span class="cp-badge">%s</span>
     <span class="cp-badge">mailer: %s</span>
-    <input id="cp-date" type="date" value="%s" aria-label="Issue date" onchange="window.location='/?date='+this.value">
-    <a class="cp-btn" href="/?date=%s&refresh=true">Regenerate</a>
+    <input id="cp-date" type="date" value="%s" min="%s" max="%s" aria-label="Issue date" onchange="window.location='/?date='+this.value">
+    %s
     <a class="cp-btn" href="/api/newsletter?date=%s" target="_blank">JSON</a>
   </div>
   <div class="cp-group">
@@ -319,7 +364,7 @@ async function cpSendEmail() {
   }
 }
 </script>
-`, safeGen, safeMailer, safeDate, safeDate, safeDate, safeTo)
+`, safeGen, safeMailer, safeDate, safeMin, safeMax, regenControl, safeDate, safeTo)
 
 	if idx := strings.Index(doc, "<body"); idx >= 0 {
 		if closeIdx := strings.Index(doc[idx:], ">"); closeIdx >= 0 {

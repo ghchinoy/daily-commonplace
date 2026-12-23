@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Bounded edition cache, date window, and refresh authentication:** Replaced the unbounded `NewsletterService.cache` map with a standard-library `container/list` LRU cache with configurable cap (`CACHE_MAX_ENTRIES`, default 32) and TTL (`CACHE_TTL`, default 24h), added in-flight singleflight coalescing and per-date refresh cooldown (`REFRESH_COOLDOWN`, default 1m) in `internal/service`, enforced a `[today - 30d, today + 1d]` date window across preview/API/send endpoints, required `Authorization: Bearer <SEND_AUTH_TOKEN>` for `?refresh=true` whenever `SEND_AUTH_TOKEN` is configured, and updated the preview toolbar to show date picker bounds and an auth-required regeneration indicator.
 - **Local Docker build context & Cloud Run `.env` isolation:** Added `.dockerignore` excluding `.env` and local artifacts from Docker build layers, and updated `config.Load()` to skip reading `.env` whenever `CLOUD_RUN_JOB` or `K_SERVICE` is set.
 
 ### Fixed

@@ -4,6 +4,17 @@ A chronological log of live production quirks, API surprises, and fixes encounte
 
 ---
 
+## 2026-12-23 — Edition Cache Bounds, Date Window Limits, Singleflight Coalescing & Refresh Auth
+
+- **Symptom:** Unauthenticated `GET /`, `GET /text`, and `GET /api/newsletter` requests accepted any `YYYY-MM-DD` date (`0000-01-01` through `9999-12-31`), stored every generated `CachedEdition` indefinitely in `NewsletterService.cache` with zero evictions, and forwarded `?refresh=true` directly to `FetchEdition` without authentication, cooldown, or in-flight coalescing—allowing both memory exhaustion and repeated upstream API / LLM quota spend.
+- **Fixes:**
+  - Replaced `map[string]CachedEdition` with a zero-dependency `container/list` bounded LRU cache with configurable `CACHE_MAX_ENTRIES` (default 32) and `CACHE_TTL` (default 24h) in `internal/service/cache.go`.
+  - Added standard-library in-flight singleflight coalescing and a per-date refresh cooldown (`REFRESH_COOLDOWN`, default 1m, returning `HTTP 429`) in `internal/service/service.go`.
+  - Enforced a `[today - 30d, today + 1d]` date window in `internal/server/server.go` for `GET /`, `GET /text`, `GET /api/newsletter`, `GET /api/sources/{pillar}`, and `POST /send`, rejecting out-of-range dates with `HTTP 400`.
+  - Required `Authorization: Bearer <SEND_AUTH_TOKEN>` on `?refresh=true` requests whenever `SEND_AUTH_TOKEN` is set (returning `HTTP 401` before any upstream or LLM call) and updated `injectPreviewToolbar` with date input `min`/`max` bounds and an auth-required indicator.
+
+---
+
 ## 2026-12-01 — Art Institute Cloud Run `403`, Diagnostic Logging & Cleveland Museum Fallback
 
 - **Symptom:** The first scheduled 7:00 AM Cloud Run Job (`daily-commonplace-66s22`) ran on time with `vertex-ai:gemini-4-hydrogen` and delivered Space (*A Year of Sunspots*) and History (*Archie MacLaren*), but dropped the Art pillar with `art: artic api returned status 403` (despite `api.artic.edu` returning `200 OK` locally).
