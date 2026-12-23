@@ -315,7 +315,7 @@ func buildClevelandSourceItem(dateStr string, chosen clevelandArtwork) model.Sou
 		Year:         chosen.CreationDate,
 		Summary:      summary,
 		ImageURL:     strings.TrimSpace(chosen.Images.Web.URL),
-		ImageAlt:     chosen.Title,
+		ImageAlt:     normalizeArtworkAlt("", chosen.Title, creator, chosen.Technique, caption),
 		ImageCaption: caption,
 		SourceURL:    sourceURL,
 		Metadata: map[string]string{
@@ -357,10 +357,12 @@ func buildArticSourceItem(dateStr, rawIIIF string, chosen articArtwork) model.So
 	}
 	imageURL := fmt.Sprintf("%s/%s/full/843,/0/default.jpg", iiifBase, chosen.ImageID)
 	creator := firstLine(chosen.ArtistDisplay)
-	altText := chosen.Title
-	if chosen.Thumbnail != nil && strings.TrimSpace(chosen.Thumbnail.AltText) != "" {
-		altText = strings.TrimSpace(chosen.Thumbnail.AltText)
+	caption := buildArticCaption(chosen, creator)
+	rawAlt := ""
+	if chosen.Thumbnail != nil {
+		rawAlt = chosen.Thumbnail.AltText
 	}
+	altText := normalizeArtworkAlt(rawAlt, chosen.Title, creator, chosen.MediumDisplay, caption)
 
 	return model.SourceItem{
 		Pillar:       model.PillarArt,
@@ -374,7 +376,7 @@ func buildArticSourceItem(dateStr, rawIIIF string, chosen articArtwork) model.So
 		Summary:      buildArticSummary(chosen),
 		ImageURL:     imageURL,
 		ImageAlt:     altText,
-		ImageCaption: buildArticCaption(chosen, creator),
+		ImageCaption: caption,
 		SourceURL:    fmt.Sprintf("https://www.artic.edu/artworks/%d", chosen.ID),
 		Metadata: map[string]string{
 			"artwork_id": fmt.Sprintf("%d", chosen.ID),

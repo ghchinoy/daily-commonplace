@@ -83,6 +83,13 @@ func TestServer_Endpoints(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "Send to my inbox") {
 		t.Errorf("ServeHTTP(GET /?date=2026-11-20) body missing %q", "Send to my inbox")
 	}
+	wantJSONLink := `<a class="cp-btn" href="/api/newsletter?date=2026-11-20" target="_blank" rel="noopener noreferrer">View issue JSON <span aria-hidden="true">&#8599;</span><span class="cp-sr-only"> (opens in new tab)</span></a>`
+	if !strings.Contains(rec.Body.String(), wantJSONLink) {
+		t.Errorf("ServeHTTP(GET /?date=2026-11-20) body missing accessible JSON link %q", wantJSONLink)
+	}
+	if !strings.Contains(rec.Body.String(), "#commonplace-preview-bar .cp-sr-only") {
+		t.Errorf("ServeHTTP(GET /?date=2026-11-20) body missing scoped .cp-sr-only style")
+	}
 
 	// 3. GET /api/newsletter
 	rec = httptest.NewRecorder()
