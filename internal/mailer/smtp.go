@@ -4,22 +4,29 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"mime"
 	"net"
 	"net/mail"
 	"net/smtp"
+	"os"
 	"strings"
+	"time"
 )
+
+const defaultSMTPTimeout = 20 * time.Second
 
 // SMTPMailer sends multipart/alternative HTML+Text emails via STARTTLS SMTP
 // (compatible with Gmail App Passwords and standard SMTP relays).
 type SMTPMailer struct {
-	Host     string
-	Port     string
-	Username string
-	Password string
+	Host        string
+	Port        string
+	Username    string
+	Password    string
+	dialContext func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
 // NewSMTPMailer creates an SMTPMailer.
@@ -30,11 +37,13 @@ func NewSMTPMailer(host, port, username, password string) *SMTPMailer {
 	if port == "" {
 		port = "587"
 	}
+	dialer := &net.Dialer{Timeout: defaultSMTPTimeout}
 	return &SMTPMailer{
-		Host:     host,
-		Port:     port,
-		Username: username,
-		Password: password,
+		Host:        host,
+		Port:        port,
+		Username:    username,
+		Password:    password,
+		dialContext: dialer.DialContext,
 	}
 }
 
@@ -43,8 +52,12 @@ func (s *SMTPMailer) Name() string {
 	return "smtp"
 }
 
-// Send delivers msg via STARTTLS SMTP.
-func (s *SMTPMailer) Send(_ context.Context, msg Message) (Receipt, error) {
+// Send delivers msg via STARTTLS SMTP while honoring ctx deadlines and cancellation.
+func (s *SMTPMailer) Send(ctx context.Context, msg Message) (Receipt, error) {
+	if err := ctx.Err(); err != nil {
+		return Receipt{}, err
+	}
+
 	recipient := strings.TrimSpace(msg.To)
 	if recipient == "" {
 		return Receipt{}, fmt.Errorf("smtp: recipient email (EMAIL_TO) is required")
@@ -64,9 +77,84 @@ func (s *SMTPMailer) Send(_ context.Context, msg Message) (Receipt, error) {
 	}
 
 	addr := net.JoinHostPort(s.Host, s.Port)
-	auth := smtp.PlainAuth("", s.Username, s.Password, s.Host)
-	if err := smtp.SendMail(addr, auth, fromAddr, []string{recipient}, rawMIME); err != nil {
+	dial := s.dialContext
+	if dial == nil {
+		dialer := &net.Dialer{Timeout: defaultSMTPTimeout}
+		dial = dialer.DialContext
+	}
+
+	conn, err := dial(ctx, "tcp", addr)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Receipt{}, fmt.Errorf("smtp send %q: %w", addr, ctxErr)
+		}
 		return Receipt{}, fmt.Errorf("smtp send %q: %w", addr, err)
+	}
+	defer conn.Close()
+
+	deadline, hasDeadline := ctx.Deadline()
+	if hasDeadline {
+		_ = conn.SetDeadline(deadline)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(defaultSMTPTimeout))
+	}
+
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+		_ = conn.Close()
+	})
+	defer stop()
+
+	wrapErr := func(err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("smtp send %q: %w", addr, ctxErr)
+		}
+		if hasDeadline && errors.Is(err, os.ErrDeadlineExceeded) {
+			return fmt.Errorf("smtp send %q: %w", addr, context.DeadlineExceeded)
+		}
+		return fmt.Errorf("smtp send %q: %w", addr, err)
+	}
+
+	c, err := smtp.NewClient(conn, s.Host)
+	if err != nil {
+		return Receipt{}, wrapErr(err)
+	}
+	defer c.Close()
+
+	if ok, _ := c.Extension("STARTTLS"); ok {
+		if err := c.StartTLS(&tls.Config{ServerName: s.Host}); err != nil {
+			return Receipt{}, wrapErr(err)
+		}
+	}
+
+	if s.Username != "" || s.Password != "" {
+		if ok, _ := c.Extension("AUTH"); !ok {
+			return Receipt{}, fmt.Errorf("smtp send %q: server does not support AUTH", addr)
+		}
+		auth := smtp.PlainAuth("", s.Username, s.Password, s.Host)
+		if err := c.Auth(auth); err != nil {
+			return Receipt{}, wrapErr(err)
+		}
+	}
+
+	if err := c.Mail(fromAddr); err != nil {
+		return Receipt{}, wrapErr(err)
+	}
+	if err := c.Rcpt(recipient); err != nil {
+		return Receipt{}, wrapErr(err)
+	}
+	w, err := c.Data()
+	if err != nil {
+		return Receipt{}, wrapErr(err)
+	}
+	if _, err := w.Write(rawMIME); err != nil {
+		return Receipt{}, wrapErr(err)
+	}
+	if err := w.Close(); err != nil {
+		return Receipt{}, wrapErr(err)
+	}
+	if err := c.Quit(); err != nil {
+		return Receipt{}, wrapErr(err)
 	}
 
 	return Receipt{
