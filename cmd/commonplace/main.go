@@ -8,7 +8,9 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strings"
@@ -105,22 +107,59 @@ func buildService(cfg config.Config, logger *slog.Logger) (*service.NewsletterSe
 	return service.New(cfg, srcs, writer, renderer, ml, logger), nil
 }
 
+func normalizeBindHost(host string) string {
+	h := strings.TrimSpace(host)
+	return strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+}
+
+func isLoopbackHost(host string) bool {
+	h := normalizeBindHost(host)
+	if h == "" {
+		return false
+	}
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(h)
+	if err != nil {
+		return false
+	}
+	if addr.Is4In6() {
+		return addr.Unmap().IsLoopback()
+	}
+	return addr.IsLoopback()
+}
+
+func validateServeConfig(cfg config.Config) error {
+	if !isLoopbackHost(cfg.Host) && strings.TrimSpace(cfg.SendAuthToken) == "" {
+		return fmt.Errorf("refusing to bind non-loopback host %q without SEND_AUTH_TOKEN set", cfg.Host)
+	}
+	return nil
+}
+
 func runServe(cfg config.Config, args []string, logger *slog.Logger) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	host := fs.String("host", cfg.Host, "HTTP host/interface to bind (defaults to 127.0.0.1)")
 	port := fs.String("port", cfg.Port, "HTTP port to listen on")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	cfg.Port = *port
+	cfg.Host = normalizeBindHost(*host)
+	cfg.Port = strings.TrimSpace(*port)
+
+	if err := validateServeConfig(cfg); err != nil {
+		return err
+	}
 
 	svc, err := buildService(cfg, logger)
 	if err != nil {
 		return err
 	}
 
+	listenAddr := net.JoinHostPort(cfg.Host, cfg.Port)
 	srv := server.New(svc, logger)
 	httpServer := &http.Server{
-		Addr:              ":" + cfg.Port,
+		Addr:              listenAddr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -131,7 +170,7 @@ func runServe(cfg config.Config, args []string, logger *slog.Logger) error {
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("starting HTTP server",
-			"addr", "http://localhost:"+cfg.Port,
+			"addr", "http://"+listenAddr,
 			"title", cfg.NewsletterTitle,
 			"mailer", svc.Mailer.Name(),
 		)
@@ -202,7 +241,7 @@ func printUsage() {
 	fmt.Println(`The Daily Commonplace — personal daily newsletter server & Cloud Run Job
 
 Usage:
-  commonplace serve [--port 8080]
+  commonplace serve [--host 127.0.0.1] [--port 8080]
   commonplace job   [--date YYYY-MM-DD] [--to you@example.com] [--dry-run]
 
 Server Endpoints (serve mode):

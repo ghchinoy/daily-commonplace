@@ -14,7 +14,7 @@ Every issue curates three public-knowledge pillars into a warm, 3–5 minute ess
 
 ## Prerequisites
 
-- **Go 1.24+** (uses only the Go standard library; zero third-party modules)
+- **Go 1.25+** (uses only the Go standard library; zero third-party modules)
 - Optional for AI prose: a **Gemini API key** (local) or a **Google Cloud project** with Vertex AI enabled (Cloud Run)
 - Optional for email delivery: **Gmail App Password** (SMTP) or a **Resend API key** (otherwise writes local HTML/TXT previews to `./out/`)
 
