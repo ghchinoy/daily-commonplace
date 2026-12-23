@@ -4,6 +4,14 @@ A chronological log of live production quirks, API surprises, and fixes encounte
 
 ---
 
+## 2026-12-23 — Coalescing Concurrent Cold-Cache Edition Builds
+
+- **Symptom:** Concurrent cold-cache requests for the same uncached newsletter date across `GET /`, `GET /text`, `GET /api/newsletter`, and `POST /send` duplicated external API calls and Gemini synthesis (`10` concurrent requests ran `30` source fetches and `10` compose calls instead of `3` and `1`).
+- **Root cause:** `NewsletterService.FetchEdition` released `s.mu.RLock()` immediately on a `s.cache[key]` miss without tracking in-flight builds per date key, allowing every concurrent caller to run `Sources.FetchAll`, `Writer.Compose`, and `Renderer.Render` independently.
+- **Fix:** Added an in-memory `inFlight map[string]*inFlightEdition` guarded by `s.mu` in `internal/service/service.go` using only Go standard library packages (`sync`, `context`). The first cold-cache caller launches the build in a goroutine with a detached context (`context.WithoutCancel(ctx)` bounded by `GenerationTimeout`, defaulting to `90s`), while concurrent callers for the same date wait on `select { case <-call.done: ... case <-ctx.Done(): ... }`. Errors and panics clean up `inFlight[key]` and unblock all waiters, distinct dates build in parallel, and `refresh=true` bypasses the cache to start a fresh build. Locked in with concurrency, cancellation, refresh, multi-date, and error/panic regression tests in `internal/service/service_test.go`.
+
+---
+
 ## 2026-12-23 — GCP Metadata Token Caching & Bounded 3s Timeout in `EditorialWriter`
 
 - **Symptom:** `EditorialWriter.resolveGeminiEndpoint` called `fetchGCPMetadataToken` on every Vertex AI `Compose` request, discarding `expires_in` and reusing the 60-second Gemini `http.Client`, causing redundant metadata round-trips in long-running `serve` sessions and up to a 60-second stall before falling back to `template-fallback` if the metadata server was unreachable or slow.
