@@ -77,11 +77,43 @@ func TestServer_Endpoints(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("ServeHTTP(GET /?date=2026-11-20) status = %d, Content-Type = %q, want 200 text/html", rec.Code, rec.Header().Get("Content-Type"))
 	}
-	if !strings.Contains(rec.Body.String(), "Starry Night") {
-		t.Errorf("ServeHTTP(GET /?date=2026-11-20) body missing %q", "Starry Night")
+	previewHTML := rec.Body.String()
+	for _, want := range []string{
+		"Starry Night",
+		"Send to my inbox",
+		"scroll-padding-top: var(--cp-bar-height, 72px);",
+		"@media (max-width: 640px)",
+		"scroll-padding-top: 0;",
+		"position: static;",
+		"--cp-bar-height",
+		"ResizeObserver",
+	} {
+		if !strings.Contains(previewHTML, want) {
+			t.Errorf("ServeHTTP(GET /?date=2026-11-20) body missing %q", want)
+		}
 	}
-	if !strings.Contains(rec.Body.String(), "Send to my inbox") {
-		t.Errorf("ServeHTTP(GET /?date=2026-11-20) body missing %q", "Send to my inbox")
+
+	// 2b. GET /text and rendered email HTML must remain free of preview toolbar markup
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/text?date=2026-11-20", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/plain") {
+		t.Fatalf("ServeHTTP(GET /text?date=2026-11-20) status = %d, Content-Type = %q, want 200 text/plain", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	textBody := rec.Body.String()
+	for _, forbidden := range []string{"commonplace-preview-bar", "scroll-padding-top", "--cp-bar-height"} {
+		if strings.Contains(textBody, forbidden) {
+			t.Errorf("ServeHTTP(GET /text?date=2026-11-20) unexpectedly contains %q", forbidden)
+		}
+	}
+
+	entry, err := srv.Service.FetchEdition(context.Background(), time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC), false)
+	if err != nil {
+		t.Fatalf("FetchEdition(2026-11-20) error = %v", err)
+	}
+	for _, forbidden := range []string{"commonplace-preview-bar", "scroll-padding-top", "--cp-bar-height"} {
+		if strings.Contains(entry.Rendered.HTML, forbidden) {
+			t.Errorf("Rendered email HTML unexpectedly contains %q", forbidden)
+		}
 	}
 
 	// 3. GET /api/newsletter
