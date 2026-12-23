@@ -325,6 +325,10 @@ func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName st
   }
   #commonplace-preview-bar button.cp-primary:hover { background: #9C4420; }
   #commonplace-preview-bar button:disabled { opacity: 0.6; cursor: wait; }
+  #commonplace-preview-bar .cp-sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
   #cp-status { font-size: 12px; color: #D8CFC4; }
   @media (max-width: 640px) {
     html { scroll-padding-top: 0; }
@@ -338,7 +342,7 @@ func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName st
     <span class="cp-badge">mailer: %s</span>
     <input id="cp-date" type="date" value="%s" aria-label="Issue date" onchange="window.location='/?date='+this.value">
     <a class="cp-btn" href="/?date=%s&refresh=true">Regenerate</a>
-    <a class="cp-btn" href="/api/newsletter?date=%s" target="_blank">JSON</a>
+    <a class="cp-btn" href="/api/newsletter?date=%s" target="_blank" rel="noopener noreferrer">View issue JSON <span aria-hidden="true">&#8599;</span><span class="cp-sr-only"> (opens in new tab)</span></a>
   </div>
   <div class="cp-group">
     <input id="cp-to" type="email" value="%s" placeholder="you@example.com" aria-label="Recipient email" style="min-width:190px;">

@@ -167,7 +167,7 @@ func buildWikipediaTFAItem(payload wikimediaFeedResponse, dateStr string, highli
 		Subtitle:     tfa.Description,
 		Summary:      strings.TrimSpace(tfa.Extract),
 		ImageURL:     imageURL,
-		ImageAlt:     title,
+		ImageAlt:     normalizeWikipediaAlt(imageURL, title, tfa.Description, caption),
 		ImageCaption: caption,
 		SourceURL:    sourceURL,
 		Highlights:   highlights,

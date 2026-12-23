@@ -4,6 +4,17 @@ A chronological log of live production quirks, API surprises, and fixes encounte
 
 ---
 
+## 2026-12-23 — WCAG 2.2 Accessibility: Redundant Image Links, Alt Text & Preview JSON Link
+
+- **Symptom:** A DOM accessibility audit of `GET /` flagged duplicate adjacent links on every newsletter section because featured `<img>` elements were wrapped in `<a>` tags reusing raw `ImageAlt` strings (such as AIC's generic `"A work made of oil on canvas."`) as their sole accessible link name, while the sticky preview toolbar rendered a bare `"JSON"` link with `target="_blank"` and no `rel="noopener noreferrer"` or new-tab notice.
+- **Root cause:** `internal/render/templates/newsletter.html` duplicated `GoDeeperURL`/`VideoURL` on the featured image right below the linked `<h2>` headline, source builders passed raw museum/API metadata directly into `ImageAlt`, and `injectPreviewToolbar` in `internal/server/server.go` omitted `rel` and new-tab context.
+- **Fix:**
+  - Removed the redundant anchor wrapper around featured `<img>` elements in `internal/render/templates/newsletter.html` while keeping the table layout, inline styles, headline link, `"Watch today's featured video"` callout, and Go Deeper link intact.
+  - Added `internal/sources/alttext.go` and wired alt-text normalization into `artic.go`, `nasa.go`, and `wikipedia.go` to preserve genuine visual descriptions, enrich generic medium-only strings with title/creator/medium, label NASA video thumbnails clearly, and render `alt=""` when the visible caption already conveys equivalent text.
+  - Updated the browser-only preview toolbar JSON link in `internal/server/server.go` with `rel="noopener noreferrer"`, visible `"View issue JSON ↗"` text, and scoped `.cp-sr-only` `"(opens in new tab)"` text.
+
+---
+
 ## 2026-12-23 — Preview Toolbar `scroll-padding-top` Sync & Mobile Unstick (WCAG 2.2 SC 2.4.11)
 
 - **Symptom:** During keyboard `Shift+Tab` navigation on `GET /`, `#commonplace-preview-bar` (`position: sticky; top: 0; z-index: 9999`) completely hid focused newsletter links behind its 114px wrapped bar at `390×844` and partially obscured linked images at `1280×800`, violating WCAG 2.2 SC 2.4.11 (Focus Not Obscured — Minimum) and Common Failure F110.

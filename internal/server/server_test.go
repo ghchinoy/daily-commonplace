@@ -91,6 +91,8 @@ func TestServer_Endpoints(t *testing.T) {
 		"--cp-bar-height",
 		"ResizeObserver",
 		"const cpAuthRequired = true;",
+		`<a class="cp-btn" href="/api/newsletter?date=2026-11-20" target="_blank" rel="noopener noreferrer">View issue JSON <span aria-hidden="true">&#8599;</span><span class="cp-sr-only"> (opens in new tab)</span></a>`,
+		"#commonplace-preview-bar .cp-sr-only",
 	} {
 		if !strings.Contains(previewHTML, want) {
 			t.Errorf("ServeHTTP(GET /?date=2026-11-20) body missing %q", want)

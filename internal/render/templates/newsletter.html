@@ -96,9 +96,7 @@
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 22px 0;">
                 <tr>
                   <td>
-                    <a href="{{if $sec.IsVideo}}{{$sec.VideoURL}}{{else}}{{$sec.GoDeeperURL}}{{end}}" style="display:block; text-decoration:none;">
-                      <img src="{{$sec.ImageURL}}" alt="{{$sec.ImageAlt}}" width="532" referrerpolicy="no-referrer" style="display:block; width:100%; max-width:532px; height:auto; border-radius:3px; border:1px solid {{$.Palette.DividerBorder}};">
-                    </a>
+                    <img src="{{$sec.ImageURL}}" alt="{{$sec.ImageAlt}}" width="532" referrerpolicy="no-referrer" style="display:block; width:100%; max-width:532px; height:auto; border-radius:3px; border:1px solid {{$.Palette.DividerBorder}};">
                   </td>
                 </tr>
                 {{if $sec.ImageCaption}}
