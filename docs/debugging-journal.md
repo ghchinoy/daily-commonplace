@@ -4,6 +4,14 @@ A chronological log of live production quirks, API surprises, and fixes encounte
 
 ---
 
+## 2026-12-23 — Context-Aware SMTP Client & Stalled Relay Cancellation
+
+- **Symptom:** `SMTPMailer.Send` discarded its `context.Context` parameter and called `net/smtp.SendMail`, which dials and runs SMTP commands without deadlines or cancellation support. A stalled SMTP relay could hang past both the `POST /send` request context and the 90s `runJob` timeout until the remote peer closed the socket.
+- **Root cause:** `net/smtp.SendMail` does not accept a `context.Context` or configure `net.Conn` deadlines, leaving blocked reads uninterruptible when callers cancel or time out.
+- **Fix:** Replaced `smtp.SendMail` in `internal/mailer/smtp.go` with an injectable `dialContext` (`net.Dialer` with 20s default timeout), connection deadlines (`ctx.Deadline()` or 20s default), a `context.AfterFunc` callback that sets an immediate deadline and closes the connection on cancellation, and the standard `smtp.NewClient` sequence (`STARTTLS`, `AUTH`, `MAIL`, `RCPT`, `DATA`, `QUIT`). Added in-memory `net.Pipe` regression tests in `internal/mailer/mailer_test.go` (zero live network sockets) verifying 30ms stall cancellation, early cancellation skipping dial, mid-flight cancellation, and end-to-end MIME delivery.
+
+---
+
 ## 2026-12-01 — Art Institute Cloud Run `403`, Diagnostic Logging & Cleveland Museum Fallback
 
 - **Symptom:** The first scheduled 7:00 AM Cloud Run Job (`daily-commonplace-66s22`) ran on time with `vertex-ai:gemini-4-hydrogen` and delivered Space (*A Year of Sunspots*) and History (*Archie MacLaren*), but dropped the Art pillar with `art: artic api returned status 403` (despite `api.artic.edu` returning `200 OK` locally).
