@@ -10,6 +10,7 @@ import (
 	"html"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -45,7 +46,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/sources/{pillar}", s.handleSourceJSON)
 	mux.HandleFunc("POST /send", s.handleSend)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
-	return s.loggingMiddleware(mux)
+	cop := http.NewCrossOriginProtection()
+	return s.loggingMiddleware(cop.Handler(mux))
 }
 
 func (s *Server) handlePreviewHTML(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +67,13 @@ func (s *Server) handlePreviewHTML(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(w, injectPreviewToolbar(entry.Rendered.HTML, entry.Edition, s.Service.Config.EmailTo, s.Service.Mailer.Name()))
+	_, _ = io.WriteString(w, injectPreviewToolbar(
+		entry.Rendered.HTML,
+		entry.Edition,
+		s.Service.Config.EmailTo,
+		s.Service.Mailer.Name(),
+		s.Service.Config.SendAuthToken != "",
+	))
 }
 
 func (s *Server) handlePreviewText(w http.ResponseWriter, r *http.Request) {
@@ -133,25 +141,58 @@ type sendRequest struct {
 	Refresh bool   `json:"refresh"`
 }
 
-func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
-	if token := s.Service.Config.SendAuthToken; token != "" {
-		provided := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if subtle.ConstantTimeCompare([]byte(provided), []byte(token)) != 1 {
-			writeJSONError(w, http.StatusUnauthorized, "missing or invalid bearer token")
-			return
-		}
+func (s *Server) validateSendAuth(r *http.Request) bool {
+	token := s.Service.Config.SendAuthToken
+	if token == "" {
+		return true
 	}
+	provided, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(provided), []byte(token)) == 1
+}
+
+func decodeSendRequest(r *http.Request) (sendRequest, int, error) {
+	if r.URL.RawQuery != "" {
+		return sendRequest{}, http.StatusBadRequest, errors.New("query parameters are not supported on POST /send; send a JSON body instead")
+	}
+
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || !strings.EqualFold(mediaType, "application/json") {
+		return sendRequest{}, http.StatusUnsupportedMediaType, errors.New("Content-Type must be application/json")
+	}
+
+	if r.Body == nil {
+		return sendRequest{}, http.StatusBadRequest, errors.New("request body must be a JSON object")
+	}
+
+	dec := json.NewDecoder(io.LimitReader(r.Body, 16<<10))
+	dec.DisallowUnknownFields()
 
 	var body sendRequest
-	if r.Body != nil {
-		_ = json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body)
+	if err := dec.Decode(&body); err != nil {
+		return sendRequest{}, http.StatusBadRequest, fmt.Errorf("invalid JSON request body: %w", err)
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return sendRequest{}, http.StatusBadRequest, errors.New("invalid JSON request body: unexpected trailing data")
+	}
+	return body, http.StatusOK, nil
+}
+
+func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
+	if !s.validateSendAuth(r) {
+		writeJSONError(w, http.StatusUnauthorized, "missing or invalid bearer token")
+		return
 	}
 
-	dateStr := strings.TrimSpace(r.URL.Query().Get("date"))
-	if dateStr == "" {
-		dateStr = strings.TrimSpace(body.Date)
+	body, status, err := decodeSendRequest(r)
+	if err != nil {
+		writeJSONError(w, status, err.Error())
+		return
 	}
 
+	dateStr := strings.TrimSpace(body.Date)
 	date := s.Service.Today()
 	if dateStr != "" {
 		parsed, err := time.Parse("2006-01-02", dateStr)
@@ -162,13 +203,17 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 		date = parsed
 	}
 
-	refresh := parseBoolQuery(r, "refresh") || body.Refresh
-	toOverride := strings.TrimSpace(r.URL.Query().Get("to"))
-	if toOverride == "" {
-		toOverride = strings.TrimSpace(body.To)
+	recipient, err := s.Service.ResolveAllowedRecipient(body.To)
+	if err != nil {
+		if errors.Is(err, service.ErrRecipientNotAllowed) {
+			writeJSONError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
-	edition, receipt, err := s.Service.SendEdition(r.Context(), date, toOverride, refresh)
+	edition, receipt, err := s.Service.SendEdition(r.Context(), date, recipient, body.Refresh)
 	if err != nil {
 		s.Logger.Error("send newsletter failed", "error", err)
 		writeJSONError(w, http.StatusBadGateway, err.Error())
@@ -241,11 +286,15 @@ func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
 // injectPreviewToolbar adds a sticky browser-only preview bar at the top of GET /
 // with date navigation, regenerate, and one-click "Send to my inbox".
 // The actual email HTML rendered by Renderer is never modified.
-func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName string) string {
+func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName string, authRequired bool) string {
 	safeDate := html.EscapeString(ed.IssueDate)
 	safeGen := html.EscapeString(ed.GeneratedBy)
 	safeMailer := html.EscapeString(mailerName)
 	safeTo := html.EscapeString(defaultTo)
+	authRequiredJS := "false"
+	if authRequired {
+		authRequiredJS = "true"
+	}
 
 	toolbar := fmt.Sprintf(`
 <style>
@@ -293,18 +342,29 @@ func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName st
   </div>
 </div>
 <script>
+const cpAuthRequired = %s;
 async function cpSendEmail() {
   const btn = document.getElementById('cp-send');
   const status = document.getElementById('cp-status');
   const to = document.getElementById('cp-to').value.trim();
   const date = document.getElementById('cp-date').value;
+  const headers = {'Content-Type': 'application/json'};
+  if (cpAuthRequired) {
+    const token = window.prompt('Enter SEND_AUTH_TOKEN to send this edition:');
+    if (!token || !token.trim()) {
+      status.style.color = '#D8CFC4';
+      status.textContent = 'Send cancelled (token required)';
+      return;
+    }
+    headers['Authorization'] = 'Bearer ' + token.trim();
+  }
   btn.disabled = true;
   status.style.color = '#D8CFC4';
   status.textContent = 'Sending...';
   try {
     const res = await fetch('/send', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
+      headers,
       body: JSON.stringify({date, to, refresh: false})
     });
     const data = await res.json();
@@ -319,7 +379,7 @@ async function cpSendEmail() {
   }
 }
 </script>
-`, safeGen, safeMailer, safeDate, safeDate, safeDate, safeTo)
+`, safeGen, safeMailer, safeDate, safeDate, safeDate, safeTo, authRequiredJS)
 
 	if idx := strings.Index(doc, "<body"); idx >= 0 {
 		if closeIdx := strings.Index(doc[idx:], ">"); closeIdx >= 0 {

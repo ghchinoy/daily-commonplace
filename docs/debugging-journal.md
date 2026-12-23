@@ -4,6 +4,17 @@ A chronological log of live production quirks, API surprises, and fixes encounte
 
 ---
 
+## 2026-12-23 — Hardening `POST /send` Auth, CSRF Protection, Recipient Allowlist & Loopback Bind
+
+- **Symptom:** `commonplace serve` bound all interfaces (`":" + cfg.Port`) even for local preview sessions, while `POST /send` failed open when `SEND_AUTH_TOKEN` was empty, accepted URL query parameters (`?to=...&date=...`) with `Content-Type: text/plain` and cross-origin headers, used `strings.TrimPrefix` for Bearer auth, and passed arbitrary `to` overrides directly to the configured mailer.
+- **Root cause:** Local-first defaults lacked explicit interface binding, CSRF origin checks, strict JSON/header parsing, and recipient allowlisting.
+- **Fix:**
+  - Added `HOST` config (defaulting to `127.0.0.1`, or `0.0.0.0` when `K_SERVICE` is set), bound `net.JoinHostPort(cfg.Host, cfg.Port)` in `cmd/commonplace/main.go`, and refused non-loopback startup unless `SEND_AUTH_TOKEN` is configured.
+  - Wrapped the HTTP mux in `internal/server/server.go` with Go's standard `http.NewCrossOriginProtection()`, required `Content-Type: application/json` with strict JSON decoding, rejected query parameters on `POST /send`, and switched Bearer parsing to `strings.CutPrefix`.
+  - Restricted HTTP `POST /send` `to` overrides via `NewsletterService.ResolveAllowedRecipient` to `EMAIL_TO` or `ALLOWED_SEND_RECIPIENTS` (preserving direct CLI `commonplace job --to` overrides), and updated the browser preview toolbar to prompt for `SEND_AUTH_TOKEN` when required.
+
+---
+
 ## 2026-12-23 — Newsletter HTML WCAG 2.2 Color Contrast & Centralized Palette Tokens
 
 - **Symptom:** Automated axe-core WCAG 2.2 Level A/AA audits on `GET /` flagged 9 serious `color-contrast` violations in `internal/render/templates/newsletter.html`: `#8A8177` on `#FFFFFF` (3.83:1) for masthead metadata and image captions, `#8A8177` on `#FCFBF9` (3.70:1) for the `UNTIL TOMORROW` closing eyebrow, `#9A9187` on `#FFFFFF` (3.10:1) for the footer colophon, and unhidden `#C4B9AA` decorative middle dots (1.93:1).
