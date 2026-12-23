@@ -16,6 +16,7 @@ type Config struct {
 	Location          string // IANA timezone, e.g. "America/New_York" or "UTC"
 
 	// HTTP server
+	Host          string
 	Port          string
 	SendAuthToken string
 
@@ -31,9 +32,10 @@ type Config struct {
 	GoogleCloudLocation string
 
 	// Email delivery
-	MailerProvider string // "auto", "resend", "smtp", "dryrun"
-	EmailFrom      string
-	EmailTo        string
+	MailerProvider        string // "auto", "resend", "smtp", "dryrun"
+	EmailFrom             string
+	EmailTo               string
+	AllowedSendRecipients []string
 
 	// Resend
 	ResendAPIKey string
@@ -56,29 +58,51 @@ func Load() Config {
 		_ = loadDotEnv(".env")
 	}
 
-	return Config{
-		NewsletterTitle:     getEnv("NEWSLETTER_TITLE", "The Daily Commonplace"),
-		NewsletterTagline:   getEnv("NEWSLETTER_TAGLINE", "Art, cosmos, and history — curated for the curious mind."),
-		Location:            getEnv("NEWSLETTER_TIMEZONE", "UTC"),
-		Port:                getEnv("PORT", "8080"),
-		SendAuthToken:       strings.TrimSpace(os.Getenv("SEND_AUTH_TOKEN")),
-		NASAAPIKey:          getEnv("NASA_API_KEY", "DEMO_KEY"),
-		WikimediaUserAgent:  getEnv("WIKIMEDIA_USER_AGENT", "TheDailyCommonplace/1.0 (personal-newsletter; Go-http-client)"),
-		HTTPTimeout:         15 * time.Second,
-		GeminiAPIKey:        strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
-		GeminiModel:         getEnv("GEMINI_MODEL", "gemini-4-hydrogen"),
-		GoogleCloudProject:  strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT")),
-		GoogleCloudLocation: getEnv("GOOGLE_CLOUD_LOCATION", "global"),
-		MailerProvider:      strings.ToLower(getEnv("MAILER_PROVIDER", "auto")),
-		EmailFrom:           getEnv("EMAIL_FROM", "The Daily Commonplace <onboarding@resend.dev>"),
-		EmailTo:             strings.TrimSpace(os.Getenv("EMAIL_TO")),
-		ResendAPIKey:        strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
-		SMTPHost:            getEnv("SMTP_HOST", "smtp.gmail.com"),
-		SMTPPort:            getEnv("SMTP_PORT", "587"),
-		SMTPUsername:        strings.TrimSpace(os.Getenv("SMTP_USERNAME")),
-		SMTPPassword:        strings.TrimSpace(os.Getenv("SMTP_PASSWORD")),
-		DryRunDir:           getEnv("DRYRUN_DIR", "./out"),
+	defaultHost := "127.0.0.1"
+	if os.Getenv("K_SERVICE") != "" {
+		defaultHost = "0.0.0.0"
 	}
+
+	return Config{
+		NewsletterTitle:       getEnv("NEWSLETTER_TITLE", "The Daily Commonplace"),
+		NewsletterTagline:     getEnv("NEWSLETTER_TAGLINE", "Art, cosmos, and history — curated for the curious mind."),
+		Location:              getEnv("NEWSLETTER_TIMEZONE", "UTC"),
+		Host:                  getEnv("HOST", defaultHost),
+		Port:                  getEnv("PORT", "8080"),
+		SendAuthToken:         strings.TrimSpace(os.Getenv("SEND_AUTH_TOKEN")),
+		NASAAPIKey:            getEnv("NASA_API_KEY", "DEMO_KEY"),
+		WikimediaUserAgent:    getEnv("WIKIMEDIA_USER_AGENT", "TheDailyCommonplace/1.0 (personal-newsletter; Go-http-client)"),
+		HTTPTimeout:           15 * time.Second,
+		GeminiAPIKey:          strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
+		GeminiModel:           getEnv("GEMINI_MODEL", "gemini-4-hydrogen"),
+		GoogleCloudProject:    strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT")),
+		GoogleCloudLocation:   getEnv("GOOGLE_CLOUD_LOCATION", "global"),
+		MailerProvider:        strings.ToLower(getEnv("MAILER_PROVIDER", "auto")),
+		EmailFrom:             getEnv("EMAIL_FROM", "The Daily Commonplace <onboarding@resend.dev>"),
+		EmailTo:               strings.TrimSpace(os.Getenv("EMAIL_TO")),
+		AllowedSendRecipients: parseCSVEnv("ALLOWED_SEND_RECIPIENTS"),
+		ResendAPIKey:          strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
+		SMTPHost:              getEnv("SMTP_HOST", "smtp.gmail.com"),
+		SMTPPort:              getEnv("SMTP_PORT", "587"),
+		SMTPUsername:          strings.TrimSpace(os.Getenv("SMTP_USERNAME")),
+		SMTPPassword:          strings.TrimSpace(os.Getenv("SMTP_PASSWORD")),
+		DryRunDir:             getEnv("DRYRUN_DIR", "./out"),
+	}
+}
+
+func parseCSVEnv(key string) []string {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 // LoadLocation returns the configured *time.Location, falling back to UTC.

@@ -66,3 +66,50 @@ func TestLoad_IgnoresDotEnvOnCloudRun(t *testing.T) {
 		t.Errorf("Load() read .env while CLOUD_RUN_JOB was set: got %q", cfg.NewsletterTitle)
 	}
 }
+
+func TestLoad_HostAndAllowedSendRecipients(t *testing.T) {
+	t.Run("defaults to loopback locally", func(t *testing.T) {
+		t.Setenv("K_SERVICE", "")
+		t.Setenv("CLOUD_RUN_JOB", "1") // prevent reading any local .env
+		t.Setenv("HOST", "")
+		t.Setenv("ALLOWED_SEND_RECIPIENTS", "")
+
+		cfg := Load()
+		if cfg.Host != "127.0.0.1" {
+			t.Errorf("cfg.Host = %q, want %q", cfg.Host, "127.0.0.1")
+		}
+		if len(cfg.AllowedSendRecipients) != 0 {
+			t.Errorf("cfg.AllowedSendRecipients = %v, want empty", cfg.AllowedSendRecipients)
+		}
+	})
+
+	t.Run("defaults to 0.0.0.0 on Cloud Run service", func(t *testing.T) {
+		t.Setenv("K_SERVICE", "daily-commonplace")
+		t.Setenv("HOST", "")
+
+		cfg := Load()
+		if cfg.Host != "0.0.0.0" {
+			t.Errorf("cfg.Host = %q, want %q", cfg.Host, "0.0.0.0")
+		}
+	})
+
+	t.Run("parses explicit HOST and ALLOWED_SEND_RECIPIENTS", func(t *testing.T) {
+		t.Setenv("CLOUD_RUN_JOB", "1")
+		t.Setenv("HOST", "::1")
+		t.Setenv("ALLOWED_SEND_RECIPIENTS", " alice@example.com , , bob@example.com ")
+
+		cfg := Load()
+		if cfg.Host != "::1" {
+			t.Errorf("cfg.Host = %q, want %q", cfg.Host, "::1")
+		}
+		want := []string{"alice@example.com", "bob@example.com"}
+		if len(cfg.AllowedSendRecipients) != len(want) {
+			t.Fatalf("len(cfg.AllowedSendRecipients) = %d, want %d (%v)", len(cfg.AllowedSendRecipients), len(want), cfg.AllowedSendRecipients)
+		}
+		for i := range want {
+			if cfg.AllowedSendRecipients[i] != want[i] {
+				t.Errorf("cfg.AllowedSendRecipients[%d] = %q, want %q", i, cfg.AllowedSendRecipients[i], want[i])
+			}
+		}
+	})
+}

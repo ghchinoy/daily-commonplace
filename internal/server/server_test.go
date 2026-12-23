@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +43,8 @@ func newTestServer(t *testing.T, authToken string) *Server {
 	cfg.GeminiAPIKey = ""
 	cfg.GoogleCloudProject = ""
 	cfg.SendAuthToken = authToken
+	cfg.EmailTo = "reader@example.com"
+	cfg.AllowedSendRecipients = nil
 	cfg.DryRunDir = t.TempDir()
 	cfg.MailerProvider = "dryrun"
 
@@ -77,18 +80,46 @@ func TestServer_Endpoints(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("ServeHTTP(GET /?date=2026-11-20) status = %d, Content-Type = %q, want 200 text/html", rec.Code, rec.Header().Get("Content-Type"))
 	}
-	if !strings.Contains(rec.Body.String(), "Starry Night") {
-		t.Errorf("ServeHTTP(GET /?date=2026-11-20) body missing %q", "Starry Night")
+	previewHTML := rec.Body.String()
+	for _, want := range []string{
+		"Starry Night",
+		"Send to my inbox",
+		"scroll-padding-top: var(--cp-bar-height, 72px);",
+		"@media (max-width: 640px)",
+		"scroll-padding-top: 0;",
+		"position: static;",
+		"--cp-bar-height",
+		"ResizeObserver",
+		"const cpAuthRequired = true;",
+		`<a class="cp-btn" href="/api/newsletter?date=2026-11-20" target="_blank" rel="noopener noreferrer">View issue JSON <span aria-hidden="true">&#8599;</span><span class="cp-sr-only"> (opens in new tab)</span></a>`,
+		"#commonplace-preview-bar .cp-sr-only",
+	} {
+		if !strings.Contains(previewHTML, want) {
+			t.Errorf("ServeHTTP(GET /?date=2026-11-20) body missing %q", want)
+		}
 	}
-	if !strings.Contains(rec.Body.String(), "Send to my inbox") {
-		t.Errorf("ServeHTTP(GET /?date=2026-11-20) body missing %q", "Send to my inbox")
+
+	// 2b. GET /text and rendered email HTML must remain free of preview toolbar markup
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/text?date=2026-11-20", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/plain") {
+		t.Fatalf("ServeHTTP(GET /text?date=2026-11-20) status = %d, Content-Type = %q, want 200 text/plain", rec.Code, rec.Header().Get("Content-Type"))
 	}
-	wantJSONLink := `<a class="cp-btn" href="/api/newsletter?date=2026-11-20" target="_blank" rel="noopener noreferrer">View issue JSON <span aria-hidden="true">&#8599;</span><span class="cp-sr-only"> (opens in new tab)</span></a>`
-	if !strings.Contains(rec.Body.String(), wantJSONLink) {
-		t.Errorf("ServeHTTP(GET /?date=2026-11-20) body missing accessible JSON link %q", wantJSONLink)
+	textBody := rec.Body.String()
+	for _, forbidden := range []string{"commonplace-preview-bar", "scroll-padding-top", "--cp-bar-height"} {
+		if strings.Contains(textBody, forbidden) {
+			t.Errorf("ServeHTTP(GET /text?date=2026-11-20) unexpectedly contains %q", forbidden)
+		}
 	}
-	if !strings.Contains(rec.Body.String(), "#commonplace-preview-bar .cp-sr-only") {
-		t.Errorf("ServeHTTP(GET /?date=2026-11-20) body missing scoped .cp-sr-only style")
+
+	entry, err := srv.Service.FetchEdition(context.Background(), time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC), false)
+	if err != nil {
+		t.Fatalf("FetchEdition(2026-11-20) error = %v", err)
+	}
+	for _, forbidden := range []string{"commonplace-preview-bar", "scroll-padding-top", "--cp-bar-height"} {
+		if strings.Contains(entry.Rendered.HTML, forbidden) {
+			t.Errorf("Rendered email HTML unexpectedly contains %q", forbidden)
+		}
 	}
 
 	// 3. GET /api/newsletter
@@ -119,16 +150,176 @@ func TestServer_Endpoints(t *testing.T) {
 
 	// 5. POST /send unauthorized vs authorized
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/send", nil))
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(`{"date":"2026-11-20"}`)))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("ServeHTTP(POST /send, no auth) status = %d, want %d", rec.Code, http.StatusUnauthorized)
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/send?date=2026-11-20", nil)
+	req := httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(`{"date":"2026-11-20"}`))
 	req.Header.Set("Authorization", "Bearer secret-token")
+	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("ServeHTTP(POST /send?date=2026-11-20, valid auth) status = %d, want %d; body = %q", rec.Code, http.StatusOK, rec.Body.String())
+		t.Fatalf("ServeHTTP(POST /send, valid auth) status = %d, want %d; body = %q", rec.Code, http.StatusOK, rec.Body.String())
 	}
+}
+
+func assertNoDryRunFiles(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("os.ReadDir(%q) error = %v", dir, err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected no dry-run files in %q, found %d", dir, len(entries))
+	}
+}
+
+func TestServer_SendHardening(t *testing.T) {
+	t.Run("rejects cross-site Sec-Fetch-Site", func(t *testing.T) {
+		srv := newTestServer(t, "")
+		h := srv.Handler()
+
+		req := httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(`{"date":"2026-11-20"}`))
+		req.Header.Set("Origin", "https://untrusted.example")
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want %d; body = %q", rec.Code, http.StatusForbidden, rec.Body.String())
+		}
+		assertNoDryRunFiles(t, srv.Service.Config.DryRunDir)
+	})
+
+	t.Run("rejects mismatched Origin header", func(t *testing.T) {
+		srv := newTestServer(t, "")
+		h := srv.Handler()
+
+		req := httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(`{"date":"2026-11-20"}`))
+		req.Host = "127.0.0.1:8080"
+		req.Header.Set("Origin", "https://untrusted.example")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want %d; body = %q", rec.Code, http.StatusForbidden, rec.Body.String())
+		}
+		assertNoDryRunFiles(t, srv.Service.Config.DryRunDir)
+	})
+
+	t.Run("rejects non-JSON Content-Type", func(t *testing.T) {
+		srv := newTestServer(t, "")
+		h := srv.Handler()
+
+		for _, ct := range []string{"", "text/plain", "application/x-www-form-urlencoded"} {
+			req := httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(`{"date":"2026-11-20"}`))
+			if ct != "" {
+				req.Header.Set("Content-Type", ct)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusUnsupportedMediaType {
+				t.Fatalf("Content-Type=%q: status = %d, want %d; body = %q", ct, rec.Code, http.StatusUnsupportedMediaType, rec.Body.String())
+			}
+		}
+		assertNoDryRunFiles(t, srv.Service.Config.DryRunDir)
+	})
+
+	t.Run("rejects URL query parameters on POST /send", func(t *testing.T) {
+		srv := newTestServer(t, "")
+		h := srv.Handler()
+
+		req := httptest.NewRequest(http.MethodPost, "/send?to=reader@example.com&date=2026-11-20&refresh=true", strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want %d; body = %q", rec.Code, http.StatusBadRequest, rec.Body.String())
+		}
+		assertNoDryRunFiles(t, srv.Service.Config.DryRunDir)
+	})
+
+	t.Run("rejects empty or invalid JSON body", func(t *testing.T) {
+		srv := newTestServer(t, "")
+		h := srv.Handler()
+
+		for _, body := range []string{"", "{invalid", `{"unknown":true}`, `{}{}`} {
+			req := httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("body=%q: status = %d, want %d; resp = %q", body, rec.Code, http.StatusBadRequest, rec.Body.String())
+			}
+		}
+		assertNoDryRunFiles(t, srv.Service.Config.DryRunDir)
+	})
+
+	t.Run("requires exact Bearer prefix", func(t *testing.T) {
+		srv := newTestServer(t, "secret-token")
+		h := srv.Handler()
+
+		for _, auth := range []string{"", "secret-token", "bearer secret-token", "Basic secret-token", "Bearer wrong"} {
+			req := httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(`{"date":"2026-11-20"}`))
+			req.Header.Set("Content-Type", "application/json")
+			if auth != "" {
+				req.Header.Set("Authorization", auth)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("Authorization=%q: status = %d, want %d; body = %q", auth, rec.Code, http.StatusUnauthorized, rec.Body.String())
+			}
+		}
+		assertNoDryRunFiles(t, srv.Service.Config.DryRunDir)
+	})
+
+	t.Run("rejects unauthorized to override and allows allowlisted recipient", func(t *testing.T) {
+		srv := newTestServer(t, "")
+		srv.Service.Config.AllowedSendRecipients = []string{"trusted@example.com"}
+		h := srv.Handler()
+
+		// Unauthorized recipient -> 403
+		req := httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(`{"date":"2026-11-20","to":"csrf-marker@example.invalid"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("unauthorized to: status = %d, want %d; body = %q", rec.Code, http.StatusForbidden, rec.Body.String())
+		}
+		assertNoDryRunFiles(t, srv.Service.Config.DryRunDir)
+
+		// Allowlisted recipient -> 200
+		req = httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(`{"date":"2026-11-20","to":"trusted@example.com"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("allowlisted to: status = %d, want %d; body = %q", rec.Code, http.StatusOK, rec.Body.String())
+		}
+	})
+
+	t.Run("preview toolbar sets cpAuthRequired false when SEND_AUTH_TOKEN is empty", func(t *testing.T) {
+		srv := newTestServer(t, "")
+		h := srv.Handler()
+
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/?date=2026-11-20", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /: status = %d, want 200", rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "const cpAuthRequired = false;") {
+			t.Errorf("GET / expected cpAuthRequired = false when SEND_AUTH_TOKEN is empty")
+		}
+	})
 }
