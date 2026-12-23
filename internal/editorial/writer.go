@@ -40,10 +40,11 @@ type EditorialWriter struct {
 	GeminiBaseURL string
 	Logger        *slog.Logger
 
-	tokenMu     sync.Mutex
-	cachedToken string
-	tokenExpiry time.Time
-	now         func() time.Time
+	tokenMu         sync.Mutex
+	cachedToken     string
+	tokenExpiry     time.Time
+	now             func() time.Time
+	metadataTimeout time.Duration
 }
 
 // NewWriter creates an EditorialWriter from the application config.
@@ -55,11 +56,12 @@ func NewWriter(cfg config.Config, client *http.Client, logger *slog.Logger) *Edi
 		logger = slog.Default()
 	}
 	return &EditorialWriter{
-		Config:        cfg,
-		Client:        client,
-		GeminiBaseURL: defaultGeminiBaseURL,
-		Logger:        logger,
-		now:           time.Now,
+		Config:          cfg,
+		Client:          client,
+		GeminiBaseURL:   defaultGeminiBaseURL,
+		Logger:          logger,
+		now:             time.Now,
+		metadataTimeout: metadataTokenTimeout,
 	}
 }
 
@@ -227,13 +229,20 @@ func (w *EditorialWriter) cacheMetadataToken(token string, expiresIn int, now ti
 	w.tokenMu.Unlock()
 }
 
+func (w *EditorialWriter) metadataTokenTimeoutDuration() time.Duration {
+	if w.metadataTimeout > 0 {
+		return w.metadataTimeout
+	}
+	return metadataTokenTimeout
+}
+
 func (w *EditorialWriter) fetchGCPMetadataToken(ctx context.Context) (string, error) {
 	now := w.currentTime()
 	if token, ok := w.cachedMetadataToken(now); ok {
 		return token, nil
 	}
 
-	metaCtx, cancel := context.WithTimeout(ctx, metadataTokenTimeout)
+	metaCtx, cancel := context.WithTimeout(ctx, w.metadataTokenTimeoutDuration())
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(metaCtx, http.MethodGet, metadataTokenURL, nil)

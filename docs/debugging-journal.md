@@ -4,6 +4,14 @@ A chronological log of live production quirks, API surprises, and fixes encounte
 
 ---
 
+## 2026-12-23 — GCP Metadata Token Caching & Bounded 3s Timeout in `EditorialWriter`
+
+- **Symptom:** `EditorialWriter.resolveGeminiEndpoint` called `fetchGCPMetadataToken` on every Vertex AI `Compose` request, discarding `expires_in` and reusing the 60-second Gemini `http.Client`, causing redundant metadata round-trips in long-running `serve` sessions and up to a 60-second stall before falling back to `template-fallback` if the metadata server was unreachable or slow.
+- **Root cause:** `fetchGCPMetadataToken` did not cache tokens or apply a dedicated short context timeout to the metadata server request.
+- **Fix:** Added mutex-protected in-memory caching (`expires_in - 60s`, skipping `expires_in <= 60`) and a 3-second context timeout (`metadataTokenTimeout`) in `internal/editorial/writer.go`, with in-memory regression tests covering token reuse, expiry refresh, short-TTL handling, concurrent access, and fast timeout fallback in `internal/editorial/writer_test.go`.
+
+---
+
 ## 2026-12-23 — WCAG 2.2 Accessibility: Redundant Image Links, Alt Text & Preview JSON Link
 
 - **Symptom:** A DOM accessibility audit of `GET /` flagged duplicate adjacent links on every newsletter section because featured `<img>` elements were wrapped in `<a>` tags reusing raw `ImageAlt` strings (such as AIC's generic `"A work made of oil on canvas."`) as their sole accessible link name, while the sticky preview toolbar rendered a bare `"JSON"` link with `target="_blank"` and no `rel="noopener noreferrer"` or new-tab notice.

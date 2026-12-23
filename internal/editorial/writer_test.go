@@ -397,6 +397,11 @@ func TestEditorialWriter_VertexTokenTimeoutFallback(t *testing.T) {
 	}
 
 	w := NewWriter(vertexTestConfig(), client, nil)
+	if got := w.metadataTokenTimeoutDuration(); got != metadataTokenTimeout {
+		t.Fatalf("default metadataTokenTimeoutDuration() = %v, want %v", got, metadataTokenTimeout)
+	}
+	const testTimeout = 30 * time.Millisecond
+	w.metadataTimeout = testTimeout
 	date := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 	items := sampleItems()
 
@@ -409,11 +414,11 @@ func TestEditorialWriter_VertexTokenTimeoutFallback(t *testing.T) {
 	if ed.GeneratedBy != "template-fallback" {
 		t.Errorf("Compose on metadata timeout GeneratedBy = %q, want %q", ed.GeneratedBy, "template-fallback")
 	}
-	if observedRemaining <= 0 || observedRemaining > metadataTokenTimeout+100*time.Millisecond {
-		t.Errorf("metadata request context remaining = %v, want within (0, %v]", observedRemaining, metadataTokenTimeout)
+	if observedRemaining <= 0 || observedRemaining > testTimeout+25*time.Millisecond {
+		t.Errorf("metadata request context remaining = %v, want within (0, %v]", observedRemaining, testTimeout)
 	}
-	if elapsed > 5*time.Second {
-		t.Errorf("Compose on metadata timeout took %v, want fast 3s fallback (< 5s)", elapsed)
+	if elapsed > 500*time.Millisecond {
+		t.Errorf("Compose on metadata timeout took %v, want fast fallback (< 500ms)", elapsed)
 	}
 
 	// Cache must remain clean after timeout so a subsequent call recovers via Vertex AI.
