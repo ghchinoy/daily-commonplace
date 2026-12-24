@@ -8,5 +8,6 @@ docs/
 .serena/
 .beads/
 .dolt/
+.stitch.json
 README.md
 Makefile

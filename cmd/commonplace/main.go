@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -38,6 +39,10 @@ func resolveLogFormat() string {
 }
 
 func newLogger() *slog.Logger {
+	return newLoggerTo(os.Stdout)
+}
+
+func newLoggerTo(w io.Writer) *slog.Logger {
 	opts := &slog.HandlerOptions{Level: slog.LevelInfo}
 	if resolveLogFormat() == "json" {
 		// Map slog's "level" attribute to Cloud Logging's "severity" field so
@@ -51,9 +56,9 @@ func newLogger() *slog.Logger {
 			}
 			return a
 		}
-		return slog.New(slog.NewJSONHandler(os.Stdout, opts))
+		return slog.New(slog.NewJSONHandler(w, opts))
 	}
-	return slog.New(slog.NewTextHandler(os.Stdout, opts))
+	return slog.New(slog.NewTextHandler(w, opts))
 }
 
 func resolveMode(args []string) (string, []string) {
@@ -91,6 +96,8 @@ func main() {
 		os.Exit(1)
 	}
 }
+
+var serviceBuilder = buildService
 
 func buildService(cfg config.Config, logger *slog.Logger) (*service.NewsletterService, error) {
 	httpClient := &http.Client{Timeout: cfg.HTTPTimeout}
@@ -151,7 +158,7 @@ func runServe(cfg config.Config, args []string, logger *slog.Logger) error {
 		return err
 	}
 
-	svc, err := buildService(cfg, logger)
+	svc, err := serviceBuilder(cfg, logger)
 	if err != nil {
 		return err
 	}
@@ -204,7 +211,7 @@ func runJob(cfg config.Config, args []string, logger *slog.Logger) error {
 		cfg.MailerProvider = "dryrun"
 	}
 
-	svc, err := buildService(cfg, logger)
+	svc, err := serviceBuilder(cfg, logger)
 	if err != nil {
 		return err
 	}

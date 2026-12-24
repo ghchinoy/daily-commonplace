@@ -27,6 +27,7 @@ type SMTPMailer struct {
 	Username    string
 	Password    string
 	dialContext func(ctx context.Context, network, address string) (net.Conn, error)
+	tlsConfig   *tls.Config
 }
 
 // NewSMTPMailer creates an SMTPMailer.
@@ -122,7 +123,11 @@ func (s *SMTPMailer) Send(ctx context.Context, msg Message) (Receipt, error) {
 	defer c.Close()
 
 	if ok, _ := c.Extension("STARTTLS"); ok {
-		if err := c.StartTLS(&tls.Config{ServerName: s.Host}); err != nil {
+		tlsCfg := s.tlsConfig
+		if tlsCfg == nil {
+			tlsCfg = &tls.Config{ServerName: s.Host}
+		}
+		if err := c.StartTLS(tlsCfg); err != nil {
 			return Receipt{}, wrapErr(err)
 		}
 	}

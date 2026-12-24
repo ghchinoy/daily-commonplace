@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SMTP STARTTLS & CLI job regression tests, Stitch config hygiene:** Added in-memory `crypto/tls` + `net.Pipe` `STARTTLS` and Gmail envelope-rewrite tests (`internal/mailer/mailer_test.go`), `mailer.New` provider-selection tests, and `cmd/commonplace` `runJob` / `resolveMode` / Cloud Logging severity tests (`cmd/commonplace/main_test.go`). Ignored local `.stitch.json` workspace config in `.gitignore`, `.dockerignore`, and `.gcloudignore`.
 - **Cleveland Museum of Art fallback & Art diagnostics:** Added automatic fallback to the Cleveland Museum of Art Open Access API (`openaccess-api.clevelandart.org`, CC0 public domain) when `api.artic.edu` fails or returns `HTTP 403` from cloud egress IPs, sent `AIC-User-Agent`, logged response `Server`/`CF-Ray`/body diagnostics on non-200 responses, and mapped `slog` `level` to Cloud Logging `severity`.
 - **Debugging Journal:** Added `docs/debugging-journal.md` to track real-world API quirks and production fixes over time.
 - **Secret Manager sync & least-privilege Cloud Run Job deployment:** Added `deploy/sync-secrets.sh` (`make sync-secrets`) to idempotently create or reuse Google Secret Manager secrets from local `.env` using in-memory SHA-256 comparison without printing values, plus `make run-job` for on-demand job verification.
