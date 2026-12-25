@@ -4,6 +4,14 @@ A chronological log of live production quirks, API surprises, and fixes encounte
 
 ---
 
+## 2026-12-24 — Preview Toolbar Accessibility (Contrast, Date Form, ARIA Live Regions) & `.gcloudignore` Dotenv Exclusion
+
+- **Symptom:** The browser-only preview toolbar in `internal/server/server.go` used low-contrast `#4A453F` control borders and an unstyled dark calendar icon (failing WCAG 2.2 SC 1.4.11), navigated immediately on `#cp-date` `onchange` while keyboard users edited date segments (failing SC 3.2.2), and updated `#cp-status` without ARIA live regions or `aria-busy` state (failing SC 4.1.3). Separately, `.gcloudignore` excluded `.env` and `*.local` but omitted `.env.*` / `!.env.example`, risking Cloud Build uploads of custom dotenv files like `.env.staging`.
+- **Root cause:** `injectPreviewToolbar` predated the WCAG 2.2 pass and `.gcloudignore` was not kept in sync with `.gitignore` and `.dockerignore`.
+- **Fix:** Updated `#commonplace-preview-bar` in `internal/server/server.go` to use `#8A8177` borders, `color-scheme: dark`, and `2px solid #FAF8F5` `:focus-visible` outlines; wrapped `#cp-date` in an explicit `<form method="GET" action="/">` with a visible label and `Load` submit button; added polite (`#cp-status`) and assertive (`#cp-error`) ARIA live regions plus `aria-busy` toggling in `cpSendEmail()`; and added `.env.*` / `!.env.example` to `.gcloudignore`. Locked in with regression assertions in `internal/server/server_test.go`.
+
+---
+
 ## 2026-12-23 — Coalescing Concurrent Cold-Cache Edition Builds
 
 - **Symptom:** Concurrent cold-cache requests for the same uncached newsletter date across `GET /`, `GET /text`, `GET /api/newsletter`, and `POST /send` duplicated external API calls and Gemini synthesis (`10` concurrent requests ran `30` source fetches and `10` compose calls instead of `3` and `1`).

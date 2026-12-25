@@ -93,9 +93,25 @@ func TestServer_Endpoints(t *testing.T) {
 		"const cpAuthRequired = true;",
 		`<a class="cp-btn" href="/api/newsletter?date=2026-11-20" target="_blank" rel="noopener noreferrer">View issue JSON <span aria-hidden="true">&#8599;</span><span class="cp-sr-only"> (opens in new tab)</span></a>`,
 		"#commonplace-preview-bar .cp-sr-only",
+		"border: 1px solid #8A8177;",
+		"color-scheme: dark;",
+		"outline: 2px solid #FAF8F5; outline-offset: 2px;",
+		`<form class="cp-date-form" method="GET" action="/">`,
+		`<label for="cp-date">Issue date</label>`,
+		`<input id="cp-date" name="date" type="date" value="2026-11-20">`,
+		`<button type="submit">Load</button>`,
+		`<span id="cp-status" role="status" aria-live="polite" aria-atomic="true"></span>`,
+		`<span id="cp-error" role="alert" aria-live="assertive" aria-atomic="true"></span>`,
+		`btn.setAttribute('aria-busy', 'true');`,
+		`btn.removeAttribute('aria-busy');`,
 	} {
 		if !strings.Contains(previewHTML, want) {
 			t.Errorf("ServeHTTP(GET /?date=2026-11-20) body missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{`onchange=`, `border: 1px solid #4A453F`} {
+		if strings.Contains(previewHTML, forbidden) {
+			t.Errorf("ServeHTTP(GET /?date=2026-11-20) body unexpectedly contains %q", forbidden)
 		}
 	}
 

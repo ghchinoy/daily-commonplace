@@ -309,16 +309,23 @@ func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName st
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
   }
   #commonplace-preview-bar .cp-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  #commonplace-preview-bar .cp-date-form { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; }
+  #commonplace-preview-bar .cp-date-form label { color: #F5F2EC; font-size: 12px; }
   #commonplace-preview-bar .cp-badge {
     background: #2E2B28; color: #D8CFC4; padding: 3px 8px; border-radius: 999px; font-size: 11px; letter-spacing: 0.3px;
   }
   #commonplace-preview-bar input {
-    background: #2B2927; color: #FAF8F5; border: 1px solid #4A453F; border-radius: 4px;
-    padding: 5px 8px; font-size: 12px;
+    background: #2B2927; color: #FAF8F5; border: 1px solid #8A8177; border-radius: 4px;
+    padding: 5px 8px; font-size: 12px; color-scheme: dark;
   }
   #commonplace-preview-bar button, #commonplace-preview-bar a.cp-btn {
-    background: #2E2B28; color: #FAF8F5; border: 1px solid #4A453F; border-radius: 4px;
+    background: #2E2B28; color: #FAF8F5; border: 1px solid #8A8177; border-radius: 4px;
     padding: 6px 11px; font-size: 12px; font-weight: 600; cursor: pointer; text-decoration: none;
+  }
+  #commonplace-preview-bar input:focus-visible,
+  #commonplace-preview-bar button:focus-visible,
+  #commonplace-preview-bar a.cp-btn:focus-visible {
+    outline: 2px solid #FAF8F5; outline-offset: 2px;
   }
   #commonplace-preview-bar button.cp-primary {
     background: #B4532A; border-color: #B4532A; color: #FFFFFF;
@@ -330,6 +337,7 @@ func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName st
     overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
   }
   #cp-status { font-size: 12px; color: #D8CFC4; }
+  #cp-error { font-size: 12px; color: #F29B9B; }
   @media (max-width: 640px) {
     html { scroll-padding-top: 0; }
     #commonplace-preview-bar { position: static; }
@@ -340,14 +348,19 @@ func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName st
     <strong style="letter-spacing:0.4px;">Preview Mode</strong>
     <span class="cp-badge">%s</span>
     <span class="cp-badge">mailer: %s</span>
-    <input id="cp-date" type="date" value="%s" aria-label="Issue date" onchange="window.location='/?date='+this.value">
+    <form class="cp-date-form" method="GET" action="/">
+      <label for="cp-date">Issue date</label>
+      <input id="cp-date" name="date" type="date" value="%s">
+      <button type="submit">Load</button>
+    </form>
     <a class="cp-btn" href="/?date=%s&refresh=true">Regenerate</a>
     <a class="cp-btn" href="/api/newsletter?date=%s" target="_blank" rel="noopener noreferrer">View issue JSON <span aria-hidden="true">&#8599;</span><span class="cp-sr-only"> (opens in new tab)</span></a>
   </div>
   <div class="cp-group">
     <input id="cp-to" type="email" value="%s" placeholder="you@example.com" aria-label="Recipient email" style="min-width:190px;">
     <button id="cp-send" class="cp-primary" type="button" onclick="cpSendEmail()">Send to my inbox</button>
-    <span id="cp-status"></span>
+    <span id="cp-status" role="status" aria-live="polite" aria-atomic="true"></span>
+    <span id="cp-error" role="alert" aria-live="assertive" aria-atomic="true"></span>
   </div>
 </div>
 <script>
@@ -355,12 +368,14 @@ const cpAuthRequired = %s;
 async function cpSendEmail() {
   const btn = document.getElementById('cp-send');
   const status = document.getElementById('cp-status');
+  const errEl = document.getElementById('cp-error');
   const to = document.getElementById('cp-to').value.trim();
   const date = document.getElementById('cp-date').value;
   const headers = {'Content-Type': 'application/json'};
   if (cpAuthRequired) {
     const token = window.prompt('Enter SEND_AUTH_TOKEN to send this edition:');
     if (!token || !token.trim()) {
+      errEl.textContent = '';
       status.style.color = '#D8CFC4';
       status.textContent = 'Send cancelled (token required)';
       return;
@@ -368,6 +383,8 @@ async function cpSendEmail() {
     headers['Authorization'] = 'Bearer ' + token.trim();
   }
   btn.disabled = true;
+  btn.setAttribute('aria-busy', 'true');
+  errEl.textContent = '';
   status.style.color = '#D8CFC4';
   status.textContent = 'Sending...';
   try {
@@ -378,13 +395,15 @@ async function cpSendEmail() {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    errEl.textContent = '';
     status.style.color = '#8CD19D';
     status.textContent = 'Sent via ' + (data.receipt && data.receipt.provider ? data.receipt.provider : 'mailer') + ' \u2713';
   } catch (err) {
-    status.style.color = '#F29B9B';
-    status.textContent = 'Error: ' + err.message;
+    status.textContent = '';
+    errEl.textContent = 'Error: ' + err.message;
   } finally {
     btn.disabled = false;
+    btn.removeAttribute('aria-busy');
   }
 }
 (function() {
