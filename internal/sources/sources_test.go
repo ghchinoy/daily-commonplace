@@ -424,6 +424,100 @@ func TestNASASource_FallsBackToAPODFeedOnAPI500(t *testing.T) {
 	}
 }
 
+func TestNASASource_FallbackRequestCounts(t *testing.T) {
+	t.Run("api_500_and_rss_date_miss_makes_only_2_requests", func(t *testing.T) {
+		var apiCalls, rssCalls int
+		client := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if strings.Contains(r.URL.Path, "/feed/apod-basic/") {
+					rssCalls++
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/rss+xml"}},
+						Body: io.NopCloser(strings.NewReader(`<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:apod="https://science.nasa.gov/apod/">
+<channel>
+	<item>
+		<title>Latest Fallback Nebula</title>
+		<link>https://science.nasa.gov/apod/latest/</link>
+		<pubDate>Sun, 29 Nov 2026 05:05:00 +0000</pubDate>
+		<apod:hdurl>https://assets.science.nasa.gov/cds/apod/latest.jpg</apod:hdurl>
+		<apod:explanation>Latest nebula explanation.</apod:explanation>
+	</item>
+</channel>
+</rss>`)),
+					}, nil
+				}
+				apiCalls++
+				return jsonResponse(http.StatusInternalServerError, `{"error":"down"}`), nil
+			}),
+		}
+
+		src := NewNASASource(client, "TEST_KEY")
+		item, err := src.Fetch(t.Context(), time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC))
+		if err != nil {
+			t.Fatalf("Fetch() error = %v", err)
+		}
+		if item.Title != "Latest Fallback Nebula" {
+			t.Errorf("Title = %q, want %q", item.Title, "Latest Fallback Nebula")
+		}
+		if apiCalls != 1 {
+			t.Errorf("API calls = %d, want 1 (skip undated retry on HTTP 500)", apiCalls)
+		}
+		if rssCalls != 1 {
+			t.Errorf("RSS calls = %d, want 1 (parse feed once on date miss)", rssCalls)
+		}
+	})
+
+	t.Run("api_404_retries_undated_endpoint", func(t *testing.T) {
+		var apiCalls int
+		client := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				apiCalls++
+				if r.URL.Query().Get("date") != "" {
+					return jsonResponse(http.StatusNotFound, `{"msg":"No data available for date"}`), nil
+				}
+				return jsonResponse(http.StatusOK, `{
+					"date": "2026-11-29",
+					"title": "Undated Latest APOD",
+					"explanation": "Published yesterday.",
+					"media_type": "image",
+					"url": "https://apod.nasa.gov/apod/image/2611/latest.jpg"
+				}`), nil
+			}),
+		}
+
+		src := NewNASASource(client, "TEST_KEY")
+		item, err := src.Fetch(t.Context(), time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC))
+		if err != nil {
+			t.Fatalf("Fetch() error = %v", err)
+		}
+		if item.Title != "Undated Latest APOD" {
+			t.Errorf("Title = %q, want %q", item.Title, "Undated Latest APOD")
+		}
+		if apiCalls != 2 {
+			t.Errorf("API calls = %d, want 2 (dated 404 then undated retry)", apiCalls)
+		}
+	})
+}
+
+func TestNASASource_RedactsAPIKeyFromTransportError(t *testing.T) {
+	const secretKey = "NASA_SECRET_TOKEN_98765"
+	client := &http.Client{
+		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			return nil, errors.New("dial tcp: i/o timeout")
+		}),
+	}
+	src := NewNASASource(client, secretKey)
+	_, err := src.Fetch(t.Context(), time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC))
+	if err == nil {
+		t.Fatal("Fetch() succeeded, want transport error")
+	}
+	if strings.Contains(err.Error(), secretKey) || strings.Contains(err.Error(), "api_key=") {
+		t.Errorf("Fetch() error leaked NASA API key: %v", err)
+	}
+}
+
 func TestWikipediaSource_FetchFeaturedAndOnThisDay(t *testing.T) {
 	client := &http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {

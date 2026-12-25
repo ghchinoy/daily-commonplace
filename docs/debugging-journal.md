@@ -4,6 +4,20 @@ A chronological log of live production quirks, API surprises, and fixes encounte
 
 ---
 
+## 2026-12-24 — Compact Gemini Prompt, Single-Fetch APOD Fallback, Secret Redaction, Server Timeouts & Semantic Landmarks
+
+- **Symptoms:**
+  1. `buildEditorialPrompt` pretty-printed full `model.SourceItem` structs (including unused image URLs and metadata) into Gemini prompts.
+  2. NASA APOD outages triggered up to 4 sequential HTTP calls (dated API → undated API retry even on `HTTP 500` → 2 separate RSS downloads on a date miss), risking up to 60s of the 90s Cloud Run Job budget.
+  3. Raw `*url.Error` messages and HTTP handler `502` JSON bodies could expose `NASA_API_KEY` or `GEMINI_API_KEY` query strings and upstream error internals; `runServe`'s `http.Server` omitted `ReadTimeout`, `WriteTimeout`, and `IdleTimeout`.
+  4. The newsletter template and preview page lacked semantic landmarks (`<header>`, `<main>`, `<footer>`, `<nav>`), a skip link, and a visible label on `#cp-to`.
+- **Fixes:**
+  - Projected only editorial prose fields via `promptSourceItem` + compact `json.Marshal` in `internal/editorial/writer.go`; gated undated APOD retries on `400`/`404` (`apodStatusError`) and extracted single-fetch `fetchAPODFeedItems` in `internal/sources/nasa.go`.
+  - Sent `GEMINI_API_KEY` via `x-goog-api-key`, redacted query/fragment/userinfo from `*url.Error` in `writer.go` and `nasa.go`, sanitized all 5 HTTP handler error responses (`502`/`408`) in `internal/server/server.go`, and added `newHTTPServer` timeouts (`ReadHeaderTimeout: 10s`, `ReadTimeout: 15s`, `WriteTimeout: 120s`, `IdleTimeout: 60s`) in `cmd/commonplace/main.go`.
+  - Added email-safe `<header>`, `<main id="main-content" tabindex="-1">`, `<footer>`, `<blockquote>` pull-quotes, and closing `<h2>` in `internal/render/templates/newsletter.html`, plus a skip link, `<nav aria-label="Preview toolbar">`, and visible `<label for="cp-to">Recipient</label>` in `internal/server/server.go`. Added regression tests across `writer_test.go`, `sources_test.go`, `renderer_test.go`, `server_test.go`, and `main_test.go`.
+
+---
+
 ## 2026-12-24 — Preview Toolbar Accessibility (Contrast, Date Form, ARIA Live Regions) & `.gcloudignore` Dotenv Exclusion
 
 - **Symptom:** The browser-only preview toolbar in `internal/server/server.go` used low-contrast `#4A453F` control borders and an unstyled dark calendar icon (failing WCAG 2.2 SC 1.4.11), navigated immediately on `#cp-date` `onchange` while keyboard users edited date segments (failing SC 3.2.2), and updated `#cp-status` without ARIA live regions or `aria-busy` state (failing SC 4.1.3). Separately, `.gcloudignore` excluded `.env` and `*.local` but omitted `.env.*` / `!.env.example`, risking Cloud Build uploads of custom dotenv files like `.env.staging`.

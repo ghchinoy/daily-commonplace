@@ -1,8 +1,11 @@
 package editorial
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -76,8 +79,11 @@ func TestEditorialWriter_Fallback(t *testing.T) {
 }
 
 func TestEditorialWriter_GeminiMock(t *testing.T) {
+	var gotAPIKeyHeader, gotRequestURL string
 	client := &http.Client{
-		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			gotAPIKeyHeader = r.Header.Get("x-goog-api-key")
+			gotRequestURL = r.URL.String()
 			body := `{
 				"candidates": [{
 					"content": {
@@ -116,6 +122,84 @@ func TestEditorialWriter_GeminiMock(t *testing.T) {
 	wantURL := "https://www.artic.edu/artworks/111628"
 	if ed.Sections[0].GoDeeperURL != wantURL {
 		t.Errorf("Compose(%v, %d items).Sections[0].GoDeeperURL = %q, want %q", date, len(items), ed.Sections[0].GoDeeperURL, wantURL)
+	}
+	if gotAPIKeyHeader != "test-key" {
+		t.Errorf("x-goog-api-key header = %q, want %q", gotAPIKeyHeader, "test-key")
+	}
+	if strings.Contains(gotRequestURL, "test-key") || strings.Contains(gotRequestURL, "key=") {
+		t.Errorf("Gemini request URL %q unexpectedly contains API key query parameter", gotRequestURL)
+	}
+}
+
+func TestEditorialWriter_RedactsSecretsOnTransportError(t *testing.T) {
+	const secretKey = "SUPER_SECRET_GEMINI_KEY_12345"
+	client := &http.Client{
+		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			return nil, errors.New("dial tcp: connection refused")
+		}),
+	}
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	cfg := config.Load()
+	cfg.GeminiAPIKey = secretKey
+	cfg.GeminiModel = "gemini-2.5-flash"
+
+	w := NewWriter(cfg, client, logger)
+	w.GeminiBaseURL = "https://generativelanguage.googleapis.com/v1beta?extra=secret"
+	ed, err := w.Compose(t.Context(), time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC), sampleItems())
+	if err != nil {
+		t.Fatalf("Compose() unexpected error on fallback: %v", err)
+	}
+	if ed.GeneratedBy != "template-fallback" {
+		t.Errorf("GeneratedBy = %q, want %q", ed.GeneratedBy, "template-fallback")
+	}
+	if strings.Contains(logBuf.String(), secretKey) || strings.Contains(logBuf.String(), "extra=secret") {
+		t.Errorf("warning log leaked secret or query parameters: %s", logBuf.String())
+	}
+}
+
+func TestBuildEditorialPrompt_CompactProjection(t *testing.T) {
+	items := sampleItems()
+	items[0].ImageAlt = "Four figures inside a glowing diner"
+	items[0].ImageCaption = "Edward Hopper, 1942"
+	items[0].Date = "2026-11-20"
+	items[0].Metadata = map[string]string{"iiif_id": "secret-unused-meta"}
+	items[1].IsVideo = true
+	items[1].VideoURL = "https://www.youtube.com/watch?v=example1234"
+	items[2].Highlights = []string{"1969: Apollo 12"}
+
+	date := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	prompt, err := buildEditorialPrompt("The Daily Commonplace", date, items)
+	if err != nil {
+		t.Fatalf("buildEditorialPrompt() error = %v", err)
+	}
+
+	for _, want := range []string{
+		`"pillar":"art"`,
+		`"source_name":"Art Institute of Chicago"`,
+		`"title":"Nighthawks"`,
+		`"creator":"Edward Hopper"`,
+		`"year":"1942"`,
+		`"highlights":["1969: Apollo 12"]`,
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("buildEditorialPrompt() missing compact editorial field %q", want)
+		}
+	}
+	for _, forbidden := range []string{
+		`"image_url"`,
+		`"image_alt"`,
+		`"image_caption"`,
+		`"is_video"`,
+		`"video_url"`,
+		`"source_url"`,
+		`"pillar_label"`,
+		`"metadata"`,
+		"secret-unused-meta",
+	} {
+		if strings.Contains(prompt, forbidden) {
+			t.Errorf("buildEditorialPrompt() unexpectedly serialized unused field %q", forbidden)
+		}
 	}
 }
 

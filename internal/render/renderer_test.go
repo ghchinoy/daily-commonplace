@@ -191,6 +191,22 @@ func TestRenderer_HTMLAndText(t *testing.T) {
 			t.Errorf("Renderer.Render(%q).HTML unexpectedly contains %q", ed.IssueDate, forbidden)
 		}
 	}
+
+	// Verify email-safe landmarks, semantic blockquote pull-quote, and closing h2 heading.
+	for _, wantSemantic := range []string{
+		"<header>",
+		"</header>",
+		`<main id="main-content" tabindex="-1">`,
+		"</main>",
+		"<footer>",
+		"</footer>",
+		`<blockquote style="margin:0;">Notice there is no visible door.</blockquote>`,
+		"UNTIL TOMORROW\n                      </h2>",
+	} {
+		if !strings.Contains(out.HTML, wantSemantic) {
+			t.Errorf("Renderer.Render(%q).HTML missing semantic markup %q", ed.IssueDate, wantSemantic)
+		}
+	}
 }
 
 func TestRenderer_FeaturedImagesNotWrappedInAnchors(t *testing.T) {

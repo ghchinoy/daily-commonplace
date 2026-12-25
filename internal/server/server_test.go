@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -104,6 +105,10 @@ func TestServer_Endpoints(t *testing.T) {
 		`<span id="cp-error" role="alert" aria-live="assertive" aria-atomic="true"></span>`,
 		`btn.setAttribute('aria-busy', 'true');`,
 		`btn.removeAttribute('aria-busy');`,
+		`<a class="cp-skip-link" href="#main-content">Skip to newsletter content</a>`,
+		`<nav id="commonplace-preview-bar" aria-label="Preview toolbar">`,
+		`<label for="cp-to">Recipient</label>`,
+		`<main id="main-content" tabindex="-1">`,
 	} {
 		if !strings.Contains(previewHTML, want) {
 			t.Errorf("ServeHTTP(GET /?date=2026-11-20) body missing %q", want)
@@ -336,6 +341,87 @@ func TestServer_SendHardening(t *testing.T) {
 		}
 		if !strings.Contains(rec.Body.String(), "const cpAuthRequired = false;") {
 			t.Errorf("GET / expected cpAuthRequired = false when SEND_AUTH_TOKEN is empty")
+		}
+	})
+}
+
+type failingSource struct {
+	pillar model.Pillar
+	err    error
+}
+
+func (f failingSource) Pillar() model.Pillar { return f.pillar }
+func (f failingSource) Fetch(_ context.Context, _ time.Time) (model.SourceItem, error) {
+	return model.SourceItem{}, f.err
+}
+
+type timeoutReader struct{}
+
+func (timeoutReader) Read(_ []byte) (int, error) { return 0, os.ErrDeadlineExceeded }
+func (timeoutReader) Close() error               { return nil }
+
+func TestServer_SanitizesUpstreamErrorsAndHandlesBodyTimeout(t *testing.T) {
+	const leakedSecret = "NASA_KEY_SHOULD_NEVER_LEAK_42"
+	secretErr := errors.New("Get https://api.nasa.gov/planetary/apod?api_key=" + leakedSecret + ": connection refused")
+
+	cfg := config.Load()
+	cfg.GeminiAPIKey = ""
+	cfg.GoogleCloudProject = ""
+	cfg.SendAuthToken = ""
+	cfg.EmailTo = "reader@example.com"
+	cfg.DryRunDir = t.TempDir()
+	cfg.MailerProvider = "dryrun"
+
+	reg := sources.NewRegistryFromSources(
+		failingSource{pillar: model.PillarArt, err: secretErr},
+		failingSource{pillar: model.PillarSpace, err: secretErr},
+		failingSource{pillar: model.PillarHistory, err: secretErr},
+	)
+	writer := editorial.NewWriter(cfg, nil, nil)
+	renderer, err := render.New()
+	if err != nil {
+		t.Fatalf("render.New() error = %v", err)
+	}
+	svc := service.New(cfg, reg, writer, renderer, mailer.NewDryRunMailer(cfg.DryRunDir), nil)
+	h := New(svc, nil).Handler()
+
+	cases := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/?date=2026-11-20", ""},
+		{http.MethodGet, "/text?date=2026-11-20", ""},
+		{http.MethodGet, "/api/newsletter?date=2026-11-20", ""},
+		{http.MethodGet, "/api/sources/space?date=2026-11-20", ""},
+		{http.MethodPost, "/send", `{"date":"2026-11-20"}`},
+	}
+
+	for _, tc := range cases {
+		var req *http.Request
+		if tc.body != "" {
+			req = httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+		} else {
+			req = httptest.NewRequest(tc.method, tc.path, nil)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadGateway {
+			t.Errorf("%s %s status = %d, want 502", tc.method, tc.path, rec.Code)
+		}
+		if strings.Contains(rec.Body.String(), leakedSecret) || strings.Contains(rec.Body.String(), "api.nasa.gov") {
+			t.Errorf("%s %s leaked upstream details in HTTP error body: %s", tc.method, tc.path, rec.Body.String())
+		}
+	}
+
+	t.Run("send_body_read_timeout_returns_408", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/send", timeoutReader{})
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestTimeout {
+			t.Errorf("POST /send timed-out body status = %d, want 408; body = %q", rec.Code, rec.Body.String())
 		}
 	})
 }

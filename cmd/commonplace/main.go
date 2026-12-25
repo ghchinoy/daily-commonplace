@@ -144,6 +144,17 @@ func validateServeConfig(cfg config.Config) error {
 	return nil
 }
 
+func newHTTPServer(listenAddr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              listenAddr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+}
+
 func runServe(cfg config.Config, args []string, logger *slog.Logger) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	host := fs.String("host", cfg.Host, "HTTP host/interface to bind (defaults to 127.0.0.1)")
@@ -165,11 +176,7 @@ func runServe(cfg config.Config, args []string, logger *slog.Logger) error {
 
 	listenAddr := net.JoinHostPort(cfg.Host, cfg.Port)
 	srv := server.New(svc, logger)
-	httpServer := &http.Server{
-		Addr:              listenAddr,
-		Handler:           srv.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	httpServer := newHTTPServer(listenAddr, srv.Handler())
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

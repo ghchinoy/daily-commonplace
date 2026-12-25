@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -11,7 +12,9 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -61,7 +64,7 @@ func (s *Server) handlePreviewHTML(w http.ResponseWriter, r *http.Request) {
 	entry, err := s.Service.FetchEdition(r.Context(), date, refresh)
 	if err != nil {
 		s.Logger.Error("preview html failed", "error", err)
-		writeJSONError(w, http.StatusBadGateway, err.Error())
+		writeJSONError(w, http.StatusBadGateway, "failed to generate newsletter preview")
 		return
 	}
 
@@ -87,7 +90,7 @@ func (s *Server) handlePreviewText(w http.ResponseWriter, r *http.Request) {
 	entry, err := s.Service.FetchEdition(r.Context(), date, refresh)
 	if err != nil {
 		s.Logger.Error("preview text failed", "error", err)
-		writeJSONError(w, http.StatusBadGateway, err.Error())
+		writeJSONError(w, http.StatusBadGateway, "failed to generate plain-text preview")
 		return
 	}
 
@@ -107,7 +110,7 @@ func (s *Server) handleNewsletterJSON(w http.ResponseWriter, r *http.Request) {
 	entry, err := s.Service.FetchEdition(r.Context(), date, refresh)
 	if err != nil {
 		s.Logger.Error("newsletter json failed", "error", err)
-		writeJSONError(w, http.StatusBadGateway, err.Error())
+		writeJSONError(w, http.StatusBadGateway, "failed to generate newsletter edition")
 		return
 	}
 
@@ -124,11 +127,12 @@ func (s *Server) handleSourceJSON(w http.ResponseWriter, r *http.Request) {
 	pillar := model.Pillar(strings.ToLower(strings.TrimSpace(r.PathValue("pillar"))))
 	item, err := s.Service.FetchSource(r.Context(), pillar, date)
 	if err != nil {
-		status := http.StatusBadGateway
 		if errors.Is(err, sources.ErrUnknownPillar) {
-			status = http.StatusNotFound
+			writeJSONError(w, http.StatusNotFound, "unknown source pillar")
+			return
 		}
-		writeJSONError(w, status, err.Error())
+		s.Logger.Error("source fetch failed", "pillar", pillar, "error", err)
+		writeJSONError(w, http.StatusBadGateway, "failed to fetch upstream source")
 		return
 	}
 
@@ -172,7 +176,11 @@ func decodeSendRequest(r *http.Request) (sendRequest, int, error) {
 
 	var body sendRequest
 	if err := dec.Decode(&body); err != nil {
-		return sendRequest{}, http.StatusBadRequest, fmt.Errorf("invalid JSON request body: %w", err)
+		var netErr net.Error
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+			return sendRequest{}, http.StatusRequestTimeout, errors.New("request body read timed out")
+		}
+		return sendRequest{}, http.StatusBadRequest, errors.New("invalid JSON request body")
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return sendRequest{}, http.StatusBadRequest, errors.New("invalid JSON request body: unexpected trailing data")
@@ -216,7 +224,7 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 	edition, receipt, err := s.Service.SendEdition(r.Context(), date, recipient, body.Refresh)
 	if err != nil {
 		s.Logger.Error("send newsletter failed", "error", err)
-		writeJSONError(w, http.StatusBadGateway, err.Error())
+		writeJSONError(w, http.StatusBadGateway, "failed to send newsletter edition")
 		return
 	}
 
@@ -299,7 +307,17 @@ func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName st
 	toolbar := fmt.Sprintf(`
 <style>
   html { scroll-padding-top: var(--cp-bar-height, 72px); }
-  @media print { #commonplace-preview-bar { display: none !important; } }
+  @media print { #commonplace-preview-bar, .cp-skip-link { display: none !important; } }
+  .cp-skip-link {
+    position: absolute; left: -9999px; top: 0; z-index: 10000;
+    background: #1A1918; color: #FAF8F5; padding: 8px 14px;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    font-size: 13px; font-weight: 600; text-decoration: none;
+    border: 2px solid #FAF8F5; border-radius: 4px;
+  }
+  .cp-skip-link:focus {
+    left: 12px; top: 10px; outline: 2px solid #B4532A; outline-offset: 2px;
+  }
   #commonplace-preview-bar {
     position: sticky; top: 0; z-index: 9999;
     background: #1A1918; color: #F5F2EC;
@@ -310,7 +328,7 @@ func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName st
   }
   #commonplace-preview-bar .cp-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   #commonplace-preview-bar .cp-date-form { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; }
-  #commonplace-preview-bar .cp-date-form label { color: #F5F2EC; font-size: 12px; }
+  #commonplace-preview-bar label { color: #F5F2EC; font-size: 12px; }
   #commonplace-preview-bar .cp-badge {
     background: #2E2B28; color: #D8CFC4; padding: 3px 8px; border-radius: 999px; font-size: 11px; letter-spacing: 0.3px;
   }
@@ -343,7 +361,8 @@ func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName st
     #commonplace-preview-bar { position: static; }
   }
 </style>
-<div id="commonplace-preview-bar">
+<a class="cp-skip-link" href="#main-content">Skip to newsletter content</a>
+<nav id="commonplace-preview-bar" aria-label="Preview toolbar">
   <div class="cp-group">
     <strong style="letter-spacing:0.4px;">Preview Mode</strong>
     <span class="cp-badge">%s</span>
@@ -357,12 +376,13 @@ func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName st
     <a class="cp-btn" href="/api/newsletter?date=%s" target="_blank" rel="noopener noreferrer">View issue JSON <span aria-hidden="true">&#8599;</span><span class="cp-sr-only"> (opens in new tab)</span></a>
   </div>
   <div class="cp-group">
-    <input id="cp-to" type="email" value="%s" placeholder="you@example.com" aria-label="Recipient email" style="min-width:190px;">
+    <label for="cp-to">Recipient</label>
+    <input id="cp-to" type="email" value="%s" placeholder="you@example.com" style="min-width:190px;">
     <button id="cp-send" class="cp-primary" type="button" onclick="cpSendEmail()">Send to my inbox</button>
     <span id="cp-status" role="status" aria-live="polite" aria-atomic="true"></span>
     <span id="cp-error" role="alert" aria-live="assertive" aria-atomic="true"></span>
   </div>
-</div>
+</nav>
 <script>
 const cpAuthRequired = %s;
 async function cpSendEmail() {

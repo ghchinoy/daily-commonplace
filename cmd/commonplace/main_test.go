@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -282,5 +283,21 @@ func TestRunJob_InvalidDate(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if err := runJob(cfg, []string{"--date", "11/20/2026"}, logger); err == nil {
 		t.Fatal("runJob(--date 11/20/2026) succeeded, want date parse error")
+	}
+}
+
+func TestNewHTTPServer_Timeouts(t *testing.T) {
+	srv := newHTTPServer("127.0.0.1:8080", http.NewServeMux())
+	if srv.ReadHeaderTimeout <= 0 {
+		t.Errorf("ReadHeaderTimeout = %v, want > 0", srv.ReadHeaderTimeout)
+	}
+	if srv.ReadTimeout <= 0 {
+		t.Errorf("ReadTimeout = %v, want > 0", srv.ReadTimeout)
+	}
+	if srv.WriteTimeout < 95*time.Second {
+		t.Errorf("WriteTimeout = %v, want >= 95s to accommodate cold edition builds", srv.WriteTimeout)
+	}
+	if srv.IdleTimeout <= 0 {
+		t.Errorf("IdleTimeout = %v, want > 0", srv.IdleTimeout)
 	}
 }

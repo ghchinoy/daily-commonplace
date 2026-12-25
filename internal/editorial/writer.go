@@ -7,11 +7,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -72,6 +74,17 @@ type geminiDraft struct {
 	OpeningNote  []string             `json:"opening_note"`
 	Sections     []geminiDraftSection `json:"sections"`
 	ClosingNote  string               `json:"closing_note"`
+}
+
+type promptSourceItem struct {
+	Pillar     model.Pillar `json:"pillar"`
+	SourceName string       `json:"source_name"`
+	Title      string       `json:"title"`
+	Subtitle   string       `json:"subtitle,omitempty"`
+	Creator    string       `json:"creator,omitempty"`
+	Year       string       `json:"year,omitempty"`
+	Summary    string       `json:"summary"`
+	Highlights []string     `json:"highlights,omitempty"`
 }
 
 type geminiDraftSection struct {
@@ -137,7 +150,7 @@ func (w *EditorialWriter) generateWithGemini(ctx context.Context, date time.Time
 		return geminiDraft{}, "", fmt.Errorf("marshal gemini request: %w", err)
 	}
 
-	endpoint, authHeader, provider, err := w.resolveGeminiEndpoint(ctx)
+	endpoint, headerName, headerVal, provider, err := w.resolveGeminiEndpoint(ctx)
 	if err != nil {
 		return geminiDraft{}, "", err
 	}
@@ -147,13 +160,13 @@ func (w *EditorialWriter) generateWithGemini(ctx context.Context, date time.Time
 		return geminiDraft{}, "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if authHeader != "" {
-		req.Header.Set("Authorization", authHeader)
+	if headerName != "" && headerVal != "" {
+		req.Header.Set(headerName, headerVal)
 	}
 
 	resp, err := w.Client.Do(req)
 	if err != nil {
-		return geminiDraft{}, "", fmt.Errorf("gemini request: %w", err)
+		return geminiDraft{}, "", fmt.Errorf("gemini request: %w", redactURLError(err))
 	}
 	defer func() {
 		_ = resp.Body.Close()
@@ -174,20 +187,20 @@ func (w *EditorialWriter) generateWithGemini(ctx context.Context, date time.Time
 	return draft, provider, nil
 }
 
-func (w *EditorialWriter) resolveGeminiEndpoint(ctx context.Context) (endpoint, authHeader, provider string, err error) {
+func (w *EditorialWriter) resolveGeminiEndpoint(ctx context.Context) (endpoint, headerName, headerVal, provider string, err error) {
 	if w.Config.GeminiAPIKey != "" {
 		base := w.GeminiBaseURL
 		if base == "" {
 			base = defaultGeminiBaseURL
 		}
-		endpoint = fmt.Sprintf("%s/models/%s:generateContent?key=%s",
-			strings.TrimRight(base, "/"), w.Config.GeminiModel, w.Config.GeminiAPIKey)
-		return endpoint, "", "gemini-api:" + w.Config.GeminiModel, nil
+		endpoint = fmt.Sprintf("%s/models/%s:generateContent",
+			strings.TrimRight(base, "/"), w.Config.GeminiModel)
+		return endpoint, "x-goog-api-key", w.Config.GeminiAPIKey, "gemini-api:" + w.Config.GeminiModel, nil
 	}
 
 	token, err := w.fetchGCPMetadataToken(ctx)
 	if err != nil {
-		return "", "", "", fmt.Errorf("vertex ai metadata token: %w", err)
+		return "", "", "", "", fmt.Errorf("vertex ai metadata token: %w", err)
 	}
 	loc := strings.TrimSpace(w.Config.GoogleCloudLocation)
 	if loc == "" {
@@ -199,7 +212,26 @@ func (w *EditorialWriter) resolveGeminiEndpoint(ctx context.Context) (endpoint, 
 	}
 	endpoint = fmt.Sprintf("https://%s/v1/projects/%s/locations/%s/publishers/google/models/%s:generateContent",
 		host, w.Config.GoogleCloudProject, loc, w.Config.GeminiModel)
-	return endpoint, "Bearer " + token, "vertex-ai:" + w.Config.GeminiModel, nil
+	return endpoint, "Authorization", "Bearer " + token, "vertex-ai:" + w.Config.GeminiModel, nil
+}
+
+func redactURLError(err error) error {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return err
+	}
+	cleanURL := urlErr.URL
+	if parsed, parseErr := url.Parse(urlErr.URL); parseErr == nil {
+		parsed.RawQuery = ""
+		parsed.Fragment = ""
+		parsed.User = nil
+		cleanURL = parsed.String()
+	}
+	return &url.Error{
+		Op:  urlErr.Op,
+		URL: cleanURL,
+		Err: urlErr.Err,
+	}
 }
 
 func (w *EditorialWriter) currentTime() time.Time {
@@ -391,7 +423,20 @@ Guidelines:
 - Return ONLY valid JSON matching the exact schema requested.`
 
 func buildEditorialPrompt(title string, date time.Time, items []model.SourceItem) (string, error) {
-	rawJSON, err := json.MarshalIndent(items, "", "  ")
+	promptItems := make([]promptSourceItem, len(items))
+	for i, item := range items {
+		promptItems[i] = promptSourceItem{
+			Pillar:     item.Pillar,
+			SourceName: item.SourceName,
+			Title:      item.Title,
+			Subtitle:   item.Subtitle,
+			Creator:    item.Creator,
+			Year:       item.Year,
+			Summary:    item.Summary,
+			Highlights: item.Highlights,
+		}
+	}
+	rawJSON, err := json.Marshal(promptItems)
 	if err != nil {
 		return "", err
 	}

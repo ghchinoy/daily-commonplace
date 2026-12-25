@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -67,15 +68,34 @@ type nasaAPODResponse struct {
 	ServiceVersion string `json:"service_version"`
 }
 
+type apodStatusError struct {
+	StatusCode int
+}
+
+func (e *apodStatusError) Error() string {
+	return fmt.Sprintf("nasa apod returned status %d", e.StatusCode)
+}
+
+func shouldRetryUndatedAPOD(err error) bool {
+	var statusErr *apodStatusError
+	if !errors.As(err, &statusErr) {
+		return false
+	}
+	return statusErr.StatusCode == http.StatusBadRequest || statusErr.StatusCode == http.StatusNotFound
+}
+
 // Fetch retrieves NASA's Astronomy Picture of the Day for date, falling back
 // to the latest available APOD and scraping the APOD page if needed.
 func (n *NASASource) Fetch(ctx context.Context, date time.Time) (model.SourceItem, error) {
 	dateStr := date.Format("2006-01-02")
 	apod, err := n.fetchAPOD(ctx, dateStr)
 	if err != nil {
-		// If the requested date isn't published yet (e.g. timezone ahead of US Eastern),
-		// fall back to the latest available APOD.
-		apod, err = n.fetchAPOD(ctx, "")
+		// Only retry the undated APOD endpoint when NASA reports 400/404 (e.g.
+		// the requested date isn't published yet in US Eastern). On 5xx, auth,
+		// rate-limit, or transport failures, jump straight to the RSS fallback.
+		if shouldRetryUndatedAPOD(err) {
+			apod, err = n.fetchAPOD(ctx, "")
+		}
 		if err != nil {
 			// When api.nasa.gov/planetary/apod is unavailable (e.g. HTTP 500),
 			// fall back directly to NASA's official apod-basic RSS feed.
@@ -203,14 +223,14 @@ func (n *NASASource) fetchAPOD(ctx context.Context, dateStr string) (nasaAPODRes
 
 	resp, err := n.Client.Do(req)
 	if err != nil {
-		return nasaAPODResponse{}, fmt.Errorf("nasa apod request: %w", err)
+		return nasaAPODResponse{}, fmt.Errorf("nasa apod request: %w", redactURLError(err))
 	}
 	defer func() {
 		_ = resp.Body.Close()
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		return nasaAPODResponse{}, fmt.Errorf("nasa apod returned status %d", resp.StatusCode)
+		return nasaAPODResponse{}, &apodStatusError{StatusCode: resp.StatusCode}
 	}
 
 	var payload nasaAPODResponse
@@ -251,11 +271,15 @@ type apodFeedEntry struct {
 }
 
 func (n *NASASource) fetchFromAPODFeed(ctx context.Context, targetDate string) (model.SourceItem, bool) {
-	entry, ok := n.fetchAPODFeedEntry(ctx, targetDate)
-	if !ok {
-		entry, ok = n.fetchAPODFeedEntry(ctx, "")
+	items, ok := n.fetchAPODFeedItems(ctx)
+	if !ok || len(items) == 0 {
+		return model.SourceItem{}, false
 	}
-	if !ok || entry.Title == "" {
+	entry, found := selectAPODFeedEntry(items, targetDate)
+	if !found {
+		entry = buildAPODFeedEntry(items[0])
+	}
+	if entry.Title == "" {
 		return model.SourceItem{}, false
 	}
 	effectiveDate := entry.Date
@@ -293,38 +317,50 @@ func (n *NASASource) fetchFromAPODFeed(ctx context.Context, targetDate string) (
 }
 
 func (n *NASASource) fetchAPODFeedEntry(ctx context.Context, targetDate string) (apodFeedEntry, bool) {
-	feedURL := n.FeedURL
-	if feedURL == "" {
-		feedURL = defaultAPODFeedURL
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
-	if err != nil {
+	items, ok := n.fetchAPODFeedItems(ctx)
+	if !ok {
 		return apodFeedEntry{}, false
 	}
-	req.Header.Set("Accept", "application/rss+xml, application/xml, text/xml")
+	return selectAPODFeedEntry(items, targetDate)
+}
 
-	resp, err := n.Client.Do(req)
-	if err != nil {
-		return apodFeedEntry{}, false
-	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-	if resp.StatusCode != http.StatusOK {
-		return apodFeedEntry{}, false
-	}
-
-	var rss apodFeedRSS
-	if err := xml.NewDecoder(io.LimitReader(resp.Body, 512<<10)).Decode(&rss); err != nil {
-		return apodFeedEntry{}, false
-	}
-	for _, item := range rss.Channel.Items {
+func selectAPODFeedEntry(items []apodFeedItem, targetDate string) (apodFeedEntry, bool) {
+	for _, item := range items {
 		if targetDate != "" && !apodPubDateMatches(item.PubDate, targetDate) {
 			continue
 		}
 		return buildAPODFeedEntry(item), true
 	}
 	return apodFeedEntry{}, false
+}
+
+func (n *NASASource) fetchAPODFeedItems(ctx context.Context) ([]apodFeedItem, bool) {
+	feedURL := n.FeedURL
+	if feedURL == "" {
+		feedURL = defaultAPODFeedURL
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
+	if err != nil {
+		return nil, false
+	}
+	req.Header.Set("Accept", "application/rss+xml, application/xml, text/xml")
+
+	resp, err := n.Client.Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer func() {
+		_ = resp.Body.Close()
+	}()
+	if resp.StatusCode != http.StatusOK {
+		return nil, false
+	}
+
+	var rss apodFeedRSS
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, 512<<10)).Decode(&rss); err != nil {
+		return nil, false
+	}
+	return rss.Channel.Items, true
 }
 
 func parseAPODPubDate(pubDate string) string {
@@ -488,6 +524,25 @@ func isPlaceholderNASAImage(raw string) bool {
 		return true
 	}
 	return false
+}
+
+func redactURLError(err error) error {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return err
+	}
+	cleanURL := urlErr.URL
+	if parsed, parseErr := url.Parse(urlErr.URL); parseErr == nil {
+		parsed.RawQuery = ""
+		parsed.Fragment = ""
+		parsed.User = nil
+		cleanURL = parsed.String()
+	}
+	return &url.Error{
+		Op:  urlErr.Op,
+		URL: cleanURL,
+		Err: urlErr.Err,
+	}
 }
 
 func looksLikeImageURL(raw string) bool {
