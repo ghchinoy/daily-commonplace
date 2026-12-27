@@ -82,3 +82,15 @@ Deployment uses a dedicated least-privilege service account (`daily-commonplace-
 - [Debugging Journal](docs/debugging-journal.md) — chronological log of live API quirks and production fixes
 - [CHANGELOG.md](CHANGELOG.md)
 - [DevFest 2026 at Aims blog post](https://ghc.wtf/writing/devfest-2026-build-ai-at-aims/)
+
+## Make It Your Own
+
+*The Daily Commonplace* is designed to be forked and remixed—zero third-party Go dependencies, clean `Source` / `Writer` / `Mailer` interfaces, and a tokenized, WCAG-tested template. A few ways to tailor it to your own morning ritual:
+
+- **Swap or add daily pillars** — Implement `sources.Source` to pull in poetry, Smithsonian/Met CC0 artworks, arXiv papers, local sky/weather, or your favorite RSS feeds.
+- **Build a "Pillar Scout" Agent Skill** — Author a `SKILL.md` that researches candidate public APIs (checking licensing, pagination caps, and fallback feeds) and scaffolds the stdlib Go source and in-memory `http.RoundTripper` tests automatically.
+- **Add a read-aloud morning micro-podcast** — Narrate each issue with [Gemini Text-to-Speech](https://docs.cloud.google.com/gemini/platform/models/text-to-speech) and score gentle intro/outro bumpers with **Lyria** (see the [GenMedia MCP skills](https://github.com/GoogleCloudPlatform/genmedia-creative-studio/tree/main/experiments/mcp-genmedia/skills) such as `genmedia-voice-director` and `genmedia-audio-engineer` for expressive prompting and mixing patterns).
+- **Customize the voice & palette** — Tune `systemPrompt` in `internal/editorial/writer.go` for any persona or language, and re-theme `render.DefaultPalette()` with `TestDefaultPalette_WCAGContrast` guarding WCAG 2.2 AA readability.
+- **Deliver anywhere** — Implement `mailer.Mailer` to publish a private RSS feed, post to Slack/Discord, send to an e-ink reader, or archive daily JSON editions.
+
+See **[Extending The Daily Commonplace](docs/extending-the-commonplace.md)** for file-by-file checklists, open API ideas, and the Gemini TTS + Lyria audio pipeline sketch.
