@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27
+
+_Production hardening, WCAG 2.2 accessibility, performance, and extensibility release._
+
 ### Added
 
 - **"Make It Your Own" extension guide:** Added a `Make It Your Own` call-to-action section to `README.md` and a companion `docs/extending-the-commonplace.md` guide covering new pillars (`sources.Source`), pillar-discovery Agent Skills, read-aloud micro-podcasts with Gemini TTS and Lyria, voice/palette customization, and alternative delivery channels.
@@ -52,3 +56,7 @@ _Initial release._
 - Gemini REST editorial synthesis (`GEMINI_API_KEY` or Vertex AI ADC) with structured JSON output, verified source/image URL preservation, and a deterministic template fallback.
 - Embedded Substack-styled responsive HTML and multipart plain-text email templates (`go:embed`) with pluggable Resend, SMTP, and local dry-run mailers.
 - Multi-stage distroless `Dockerfile`, `Makefile`, and `deploy/deploy-cloud-run-job.sh` for automated daily delivery on Cloud Run Jobs.
+
+[Unreleased]: https://github.com/ghchinoy/daily-commonplace/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ghchinoy/daily-commonplace/releases/tag/v0.2.0
+[0.1.0]: https://github.com/ghchinoy/daily-commonplace/commit/19981bd
