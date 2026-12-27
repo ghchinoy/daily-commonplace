@@ -50,7 +50,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /send", s.handleSend)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	cop := http.NewCrossOriginProtection()
-	return s.loggingMiddleware(cop.Handler(mux))
+	return s.loggingMiddleware(securityHeadersMiddleware(cop.Handler(mux)))
+}
+
+func securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) handlePreviewHTML(w http.ResponseWriter, r *http.Request) {
@@ -68,14 +76,20 @@ func (s *Server) handlePreviewHTML(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	authRequired := s.Service.Config.SendAuthToken != ""
+	defaultTo := s.Service.Config.EmailTo
+	if authRequired {
+		defaultTo = ""
+	}
+
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, injectPreviewToolbar(
 		entry.Rendered.HTML,
 		entry.Edition,
-		s.Service.Config.EmailTo,
+		defaultTo,
 		s.Service.Mailer.Name(),
-		s.Service.Config.SendAuthToken != "",
+		authRequired,
 	))
 }
 
@@ -299,9 +313,12 @@ func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName st
 	safeGen := html.EscapeString(ed.GeneratedBy)
 	safeMailer := html.EscapeString(mailerName)
 	safeTo := html.EscapeString(defaultTo)
+	toPlaceholder := "you@example.com"
 	authRequiredJS := "false"
 	if authRequired {
 		authRequiredJS = "true"
+		safeTo = ""
+		toPlaceholder = "Default recipient (or enter email)"
 	}
 
 	toolbar := fmt.Sprintf(`
@@ -377,7 +394,7 @@ func injectPreviewToolbar(doc string, ed model.Edition, defaultTo, mailerName st
   </div>
   <div class="cp-group">
     <label for="cp-to">Recipient</label>
-    <input id="cp-to" type="email" value="%s" placeholder="you@example.com" style="min-width:190px;">
+    <input id="cp-to" type="email" autocomplete="email" value="%s" placeholder="%s" style="min-width:190px;">
     <button id="cp-send" class="cp-primary" type="button" onclick="cpSendEmail()">Send to my inbox</button>
     <span id="cp-status" role="status" aria-live="polite" aria-atomic="true"></span>
     <span id="cp-error" role="alert" aria-live="assertive" aria-atomic="true"></span>
@@ -444,7 +461,7 @@ async function cpSendEmail() {
   window.addEventListener('resize', syncBarHeight);
 })();
 </script>
-`, safeGen, safeMailer, safeDate, safeDate, safeDate, safeTo, authRequiredJS)
+`, safeGen, safeMailer, safeDate, safeDate, safeDate, safeTo, toPlaceholder, authRequiredJS)
 
 	if idx := strings.Index(doc, "<body"); idx >= 0 {
 		if closeIdx := strings.Index(doc[idx:], ">"); closeIdx >= 0 {

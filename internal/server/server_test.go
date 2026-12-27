@@ -81,6 +81,12 @@ func TestServer_Endpoints(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("ServeHTTP(GET /?date=2026-11-20) status = %d, Content-Type = %q, want 200 text/html", rec.Code, rec.Header().Get("Content-Type"))
 	}
+	if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Errorf("ServeHTTP(GET /) X-Frame-Options = %q, want %q", got, "DENY")
+	}
+	if got := rec.Header().Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
+		t.Errorf("ServeHTTP(GET /) Content-Security-Policy = %q, want %q", got, "frame-ancestors 'none'")
+	}
 	previewHTML := rec.Body.String()
 	for _, want := range []string{
 		"Starry Night",
@@ -108,13 +114,14 @@ func TestServer_Endpoints(t *testing.T) {
 		`<a class="cp-skip-link" href="#main-content">Skip to newsletter content</a>`,
 		`<nav id="commonplace-preview-bar" aria-label="Preview toolbar">`,
 		`<label for="cp-to">Recipient</label>`,
+		`<input id="cp-to" type="email" autocomplete="email" value="" placeholder="Default recipient (or enter email)" style="min-width:190px;">`,
 		`<main id="main-content" tabindex="-1">`,
 	} {
 		if !strings.Contains(previewHTML, want) {
 			t.Errorf("ServeHTTP(GET /?date=2026-11-20) body missing %q", want)
 		}
 	}
-	for _, forbidden := range []string{`onchange=`, `border: 1px solid #4A453F`} {
+	for _, forbidden := range []string{`onchange=`, `border: 1px solid #4A453F`, `reader@example.com`} {
 		if strings.Contains(previewHTML, forbidden) {
 			t.Errorf("ServeHTTP(GET /?date=2026-11-20) body unexpectedly contains %q", forbidden)
 		}
@@ -330,7 +337,7 @@ func TestServer_SendHardening(t *testing.T) {
 		}
 	})
 
-	t.Run("preview toolbar sets cpAuthRequired false when SEND_AUTH_TOKEN is empty", func(t *testing.T) {
+	t.Run("preview toolbar prefills default recipient and sets cpAuthRequired false when SEND_AUTH_TOKEN is empty", func(t *testing.T) {
 		srv := newTestServer(t, "")
 		h := srv.Handler()
 
@@ -339,8 +346,14 @@ func TestServer_SendHardening(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET /: status = %d, want 200", rec.Code)
 		}
-		if !strings.Contains(rec.Body.String(), "const cpAuthRequired = false;") {
-			t.Errorf("GET / expected cpAuthRequired = false when SEND_AUTH_TOKEN is empty")
+		body := rec.Body.String()
+		for _, want := range []string{
+			"const cpAuthRequired = false;",
+			`<input id="cp-to" type="email" autocomplete="email" value="reader@example.com" placeholder="you@example.com" style="min-width:190px;">`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("GET / body missing %q", want)
+			}
 		}
 	})
 }

@@ -4,6 +4,13 @@ A chronological log of live production quirks, API surprises, and fixes encounte
 
 ---
 
+## 2026-12-27 — Preview Clickjacking Headers, Auth-Mode Recipient Redaction & `autocomplete="email"`
+
+- **Symptom:** `commonplace serve` responses lacked clickjacking framing headers (`X-Frame-Options` / `frame-ancestors`), allowing an untrusted page to iframe `GET /` and trigger same-origin `POST /send` clicks in loopback mode; unauthenticated `GET /` pre-filled `EMAIL_TO` even when `SEND_AUTH_TOKEN` was set; and `#cp-to` omitted `autocomplete="email"` (WCAG 2.2 SC 1.3.5).
+- **Fix:** Added `securityHeadersMiddleware` (`X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`) in `internal/server/server.go`, redacted `defaultTo` from `#cp-to` (switching its placeholder to `Default recipient (or enter email)`) whenever `SEND_AUTH_TOKEN` is configured while keeping localhost prefill intact, and added `autocomplete="email"` to `#cp-to`. Added regression assertions in `internal/server/server_test.go`.
+
+---
+
 ## 2026-12-24 — Compact Gemini Prompt, Single-Fetch APOD Fallback, Secret Redaction, Server Timeouts & Semantic Landmarks
 
 - **Symptoms:**
